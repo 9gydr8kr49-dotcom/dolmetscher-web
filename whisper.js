@@ -22,7 +22,7 @@ async function load() {
   return { memory: memories.map(m => m.buffer.byteLength >> 20) }
 }
 
-async function sentence(text, language, speed = 1.15, steps = 5) {
+async function sentence(text, language, speed = 1.15, steps = 5, stop = () => false) {
   if (language === 'de') text = text.replace(/(\d+),(\d\d) (Euro|€|Dollar|Pfund)/g, '$1 $3 $2').replace(/€/g, 'Euro')
   text = text.replace(/[–—‑]/g, '-').replace(/[“”„]/g, '"').replace(/[‘’´`]/g, "'").replace(/[_[\]|/#\\]/g, ' ').replace(/\s+([,.!?;:])/g, '$1').replace(/\s+/g, ' ').trim()
   if (!/[.!?;:,'")]$/.test(text)) text += '.'
@@ -35,7 +35,7 @@ async function sentence(text, language, speed = 1.15, steps = 5) {
   const start = Float32Array.from({ length: depth * length }, () => Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random()))
   let latent = new ort.Tensor('float32', start, [1, depth, length])
   const latent_mask = ones(length), total_step = new ort.Tensor('float32', Float32Array.of(steps), [1])
-  for (let i = 0; i < steps; i++) latent = (await parts.vector.run({ noisy_latent: latent, text_emb, style_ttl: ttl, latent_mask, text_mask, current_step: new ort.Tensor('float32', Float32Array.of(i), [1]), total_step })).denoised_latent
+  for (let i = 0; i < steps && !stop(); i++) latent = (await parts.vector.run({ noisy_latent: latent, text_emb, style_ttl: ttl, latent_mask, text_mask, current_step: new ort.Tensor('float32', Float32Array.of(i), [1]), total_step })).denoised_latent
   return Float32Array.from((await parts.vocoder.run({ latent })).wav_tts.data.subarray(0, Math.floor(samples)))
 }
 
@@ -55,7 +55,9 @@ async function speak(text, language, id, speed, steps) {
   const begin = performance.now()
   let first, seconds = 0
   for (const piece of pieces(text)) {
-    const sound = await sentence(piece, language, speed, steps)
+    if (dropped.has(id)) break
+    const sound = await sentence(piece, language, speed, steps, () => dropped.has(id))
+    if (dropped.has(id)) break
     first ??= Math.round(performance.now() - begin)
     seconds += sound.length / rate
     postMessage({ sound, id, rate })
@@ -63,9 +65,12 @@ async function speak(text, language, id, speed, steps) {
   return { first, seconds, speed: seconds * 1000 / (performance.now() - begin) }
 }
 
+/** Vorbereitetes, das doch nicht gebraucht wird, weil die Person weiterspricht. */
+const dropped = new Set()
 const work = { load, speak }
 let queue = Promise.resolve()
 onmessage = ({ data: { id, name, args } }) => {
+  if (name === 'drop') { dropped.add(args[0]); postMessage({ id, result: {} }); return }
   queue = queue.then(async () => {
     const begin = performance.now()
     try { postMessage({ id, result: await work[name](...args), time: Math.round(performance.now() - begin) }) } catch (error) { postMessage({ id, error: `${error.name ?? ''} ${error.message ?? error}` }) }

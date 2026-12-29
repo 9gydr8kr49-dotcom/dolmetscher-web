@@ -7,7 +7,7 @@ import { log, copyLog, lastLines } from './log.js'
 import { background } from './background.js'
 
 const wait = seconds => new Promise(done => setTimeout(done, seconds * 1000))
-const version = 'Prototyp 7'
+const version = 'Prototyp 8'
 let engine, whisper, ears, sound, talk, people, meter, computing = false
 
 /** Führt eine Aufgabe aus und zeigt einen Fehler verständlich an, mit einem Knopf, der weiterhilft. */
@@ -65,7 +65,7 @@ async function load(first) {
     const begin = performance.now()
     if (name === 'ohr') log(`Speicher Ohrstimme ${(await whisper('load')).memory.join('+')} MB`)
     else if (name === 'gehör') {
-      ears = new Worker('ears.js?13&mb=256', { type: 'module' })
+      ears = new Worker('ears.js?14&mb=256', { type: 'module' })
       await new Promise((done, fail) => {
         ears.onmessage = ({ data }) => data.event === 'bereit' ? done() : fail(new Error(data.text))
         ears.onerror = event => fail(new Error(event.message || 'Gehör gestoppt'))

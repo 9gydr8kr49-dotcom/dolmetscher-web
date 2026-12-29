@@ -7,6 +7,7 @@ const wait = seconds => new Promise(done => setTimeout(done, seconds * 1000))
 export class Talk {
   jobs = new Map()
   output = Promise.resolve()
+  count = 0
   running = true
 
   constructor(parts) {
@@ -27,7 +28,7 @@ export class Talk {
   // --- Meldungen vom Gehör ---
   spricht() { if (!this.playing) this.say('Ich höre zu', 'Jemand spricht …', 'hören') }
   /** Kurze Stille: schon rechnen, der Satz ist vielleicht zu Ende. */
-  vielleicht({ id, sound, tone, still }) { this.jobs.set(id, { id, sound, seconds: sound.length / 16000, tone, over: performance.now() - still * 1000 }) }
+  vielleicht({ id, sound, tone, still }) { this.jobs.set(id, { id, key: ++this.count, sound, seconds: sound.length / 16000, tone, over: performance.now() - still * 1000 }) }
   stimme({ id, print }) {
     const job = this.jobs.get(id)
     if (!job) return
@@ -36,16 +37,16 @@ export class Talk {
     job.who = this.people.sure(job.alike)
     this.announce(job)
     job.result = this.understand(job)
-    job.result.catch(() => {})
+    // Beim Gegenüber gleich auf Verdacht sprechen lassen. Geht der Satz weiter, wird es verworfen.
+    job.result.then(() => { if (!job.stale && job.who === 'partner') this.start(job) }, () => {})
   }
-  weiter({ id }) { const job = this.jobs.get(id); if (job) { job.stale = true; this.jobs.delete(id) } }
+  weiter({ id }) { const job = this.jobs.get(id); if (job) { job.stale = true; this.jobs.delete(id); if (job.voice && job.who === 'partner') this.whisper('drop', job.key).catch(() => {}) } }
   fertig({ id }) {
     const job = this.jobs.get(id)
     this.jobs.delete(id)
     if (!job?.result) return
     job.closed = performance.now()
-    job.voice = this.prepare(job)
-    job.voice.catch(() => {})
+    this.start(job)
     this.output = this.output.then(() => this.running && this.deliver(job)).catch(error => {
       log(`Fehler: ${error.name ?? ''} ${error.message ?? error}`)
       this.playing = false
@@ -79,27 +80,33 @@ export class Talk {
     job.text = heard.text
     job.heard = heard.time
     if (!/\p{L}/u.test(job.text)) return
-    this.ears.postMessage({ do: 'verdict', id: job.id, verdict: isOpen(job.text, from) ? 'offen' : 'ganz' })
+    job.verdict = isOpen(job.text, from) ? 'offen' : 'ganz'
+    this.ears.postMessage({ do: 'verdict', id: job.id, verdict: job.verdict, who: job.who })
     const moved = await this.engine('translate', job.text, `${from}-${to}`)
     job.translated = moved.text
     job.moved = moved.time
   }
 
   /** Spricht schon im Voraus, während die vorige Übersetzung noch läuft. So entstehen keine Lücken. */
+  start(job) {
+    if (job.voice) return
+    job.voice = this.prepare(job)
+    job.voice.catch(() => {})
+  }
   async prepare(job) {
     await job.result
     if (!job.translated) return
     const mine = job.who === 'ich', voice = mine ? this.engine : this.whisper
     job.parts = []
-    voice.sounds.set(job.id, part => { if (job.play) job.play(part); else job.parts.push(part) })
+    voice.sounds.set(job.key, part => { if (job.play) job.play(part); else job.parts.push(part) })
     // Hängt das Ohr hinterher, etwas schneller sprechen.
     const behind = this.sound.ahead() + this.waiting
     const guess = job.translated.length / 16
     this.waiting += guess
     const hurry = behind > 5 ? [1.4, 4] : behind > 2 ? [1.25, 4] : [1.15, 5]
-    try { return await voice('speak', job.translated, ...(mine ? [job.id] : ['de', job.id, ...hurry])) } finally {
+    try { return await voice('speak', job.translated, ...(mine ? [job.key] : ['de', job.key, ...hurry])) } finally {
       this.waiting -= guess
-      voice.sounds.delete(job.id)
+      voice.sounds.delete(job.key)
     }
   }
   waiting = 0
@@ -127,7 +134,7 @@ export class Talk {
     const { speed } = await job.voice
     if (loud) await sound.silence()
     clearInterval(watch)
-    log(`${who}, Tonfall ${job.tone.toFixed(2)}, Satzende ${Math.round(job.closed - job.over)}, Erkennung ${job.heard}, Übersetzung ${job.moved}, Umschalten ${switched}, Ton nach ${Math.round(first - job.over)} ms, ${speed.toFixed(1)}-fach, Vorrat ${sound.ahead().toFixed(1)} s${loud ? `, Mikrofon ${(20 * Math.log10((peak + 1e-5) / (before + 1e-5))).toFixed(0)} dB lauter` : ''}, ${sound.context.state}`)
+    log(`${who}, Tonfall ${job.tone.toFixed(2)}, Text ${job.verdict}, ${job.text.split(/\s+/).length} Wörter, Satzende ${Math.round(job.closed - job.over)}, Erkennung ${job.heard}, Übersetzung ${job.moved}, Umschalten ${switched}, Ton nach ${Math.round(first - job.over)} ms, ${speed.toFixed(1)}-fach, Vorrat ${sound.ahead().toFixed(1)} s${loud ? `, Mikrofon ${(20 * Math.log10((peak + 1e-5) / (before + 1e-5))).toFixed(0)} dB lauter` : ''}, ${sound.context.state}`)
     if (!this.running) return
     if (loud) {
       await wait(0.15)

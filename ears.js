@@ -9,7 +9,7 @@ import { createSmartTurnFeatureExtractor } from './vendor/turn-features.js'
 ort.env.wasm.wasmPaths = new URL('./vendor/', import.meta.url).href
 ort.env.wasm.numThreads = 1
 const block = 512, rate = 16000, seconds = blocks => blocks * block / rate
-const rules = { lead: 0.35, pause: 0.26, end: 0.4, openEnd: 1.2, thinking: 1.6, unknown: 0.9, shortest: 0.35, longest: 14, patient: 8 }
+const rules = { lead: 0.35, pause: 0.26, end: 0.4, mine: 0.5, theirs: 0.85, torn: 1.1, openEnd: 1.4, thinking: 1.7, unknown: 1.1, late: 0.5, shortest: 0.35, longest: 14, patient: 10 }
 
 const tone = createSmartTurnFeatureExtractor()
 let vad, print, turn, h, c
@@ -76,13 +76,14 @@ async function hear(sound) {
   }
   if (speech?.asked && (still >= needed(speech) || long)) { postMessage({ event: 'fertig', id: speech.id }); drop() }
 }
-/** Eine Atempause beendet noch keinen Satz. Tonfall (Smart Turn) und Text sagen, ob er vollständig ist. Ist schon viel
- *  gesagt, reicht jede Pause, sonst wartet man zu lange auf die Übersetzung. */
-function needed({ over, verdict, parts }) {
-  const long = seconds(parts.length)
-  if (over >= 0.6 || long > rules.patient && over >= 0.1 || long > 11) return rules.end
+/** Eine Atempause beendet noch keinen Satz. Nur wenn Tonfall (Smart Turn) und Text beide „fertig“ sagen, geht es
+ *  schnell. Beim Gegenüber darf die Pause länger sein: In dieser Zeit wird die Übersetzung ohnehin schon vorbereitet. */
+function needed({ over, verdict, who, parts }) {
+  if (seconds(parts.length) > rules.patient) return rules.late
   if (over < 0.1) return rules.thinking
-  return over < 0.3 || verdict === 'offen' ? rules.openEnd : verdict === 'ganz' ? rules.end : rules.unknown
+  if (!verdict) return rules.unknown
+  if (verdict === 'ganz' && over >= 0.6) return who === 'ich' ? rules.mine : rules.theirs
+  return verdict === 'ganz' || over >= 0.6 ? rules.torn : rules.openEnd
 }
 
 /** Wie wahrscheinlich ist der Satz am Tonfall zu Ende? Zählt die letzten acht Sekunden. */
@@ -97,7 +98,7 @@ let queue = loading
 const work = {
   hear: ({ sound }) => hear(sound),
   // Nach dem Verstehen: Klingt der Satz vollständig oder geht er wohl weiter?
-  verdict: ({ id, verdict }) => { if (speech?.id === id && speech.asked) speech.verdict = verdict },
+  verdict: ({ id, verdict, who }) => { if (speech?.id === id && speech.asked) Object.assign(speech, { verdict, who }) },
   // Solange das iPhone selbst laut spricht, nicht zuhören.
   deaf: ({ on }) => { deaf = on; if (on) { if (speech) postMessage({ event: 'weiter', id: speech.id }); speech = null; past = []; run = 0 } else fresh() },
   // Beim Vorlesen nur melden, ob gerade gesprochen wird.
