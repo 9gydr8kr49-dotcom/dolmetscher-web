@@ -6,6 +6,7 @@ import { JsPreprocessor } from './vendor/mel.js'
 import { PocketTTSEngine, SentencePieceTokenizer } from './vendor/pocket-tts.js'
 import createBergamot from './vendor/bergamot-translator-worker.js'
 import { bytes, json } from './files.js'
+import { denoise, tidy } from './clean.js'
 
 ort.env.wasm.wasmPaths = new URL('./vendor/', import.meta.url).href
 ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1
@@ -120,20 +121,17 @@ async function loadTTS() {
   speech = await PocketTTSEngine.load(host, { voiceCloning: false })
 }
 
+let mimi
 /** Stimmprobe (Mono, 24 kHz) in einen Abdruck verwandeln. Braucht kurz viel Speicher, den WebAssembly nie zurückgibt.
  *  Deshalb läuft das in einem eigenen Hintergrund, der danach beendet wird. */
-async function encodeVoice(sound) {
-  const session = await open('tts-mimi_encoder.onnx')
-  // Dieses Modell sieht je Aufruf nur 13 Bilder (1,04 s), deshalb Stück für Stück, höchstens zehn Sekunden.
-  const window = 13 * 1920, pieces = []
-  for (let at = 0; at + window <= Math.min(sound.length, 240000); at += window) {
-    const result = await session.run({ audio: new ort.Tensor('float32', sound.slice(at, at + window), [1, 1, window]) })
-    pieces.push(Float32Array.from(result[session.outputNames[0]].data))
-  }
-  if (!pieces.length) throw new Error('Aufnahme zu kurz')
-  const data = new Float32Array(pieces.length * pieces[0].length)
-  pieces.forEach((piece, i) => data.set(piece, i * piece.length))
-  return { data, shape: [1, pieces.length * 13, 1024] }
+async function encodeVoice(recorded, clean = true) {
+  const raw = tidy(recorded), { sound } = clean ? tidy(await denoise(recorded, ort)) : raw
+  mimi ??= await open('tts-encoder.onnx')
+  const frames = Math.floor(Math.min(sound.length, 240000) / 1920)
+  if (frames < 25) throw new Error('Aufnahme zu kurz')
+  const result = await mimi.run({ audio: new ort.Tensor('float32', sound.slice(0, frames * 1920), [1, 1, frames * 1920]) })
+  const data = Float32Array.from(result[mimi.outputNames[0]].data)
+  return { data, shape: [1, data.length / 1024, 1024], clarity: raw.clarity, seconds: sound.length / 24000, memory: memories.map(m => m.buffer.byteLength >> 20) }
 }
 
 async function useVoice(embedding) {

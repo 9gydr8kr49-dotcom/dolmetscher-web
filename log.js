@@ -7,6 +7,15 @@ export function log(text) {
 }
 export const lastLines = count => lines.slice(-count).join('\n')
 export async function copyLog() {
-  $('log').textContent = lines.join('\n')
-  try { await navigator.clipboard.writeText(lines.join('\n')); $('copy').textContent = 'Kopiert' } catch { getSelection().selectAllChildren($('log')) }
+  const text = lines.join('\n')
+  try {
+    await navigator.clipboard.writeText(text)
+    $('copy').textContent = 'Kopiert, jetzt im Chat einfügen'
+  } catch {
+    $('log').textContent = text
+    $('log').hidden = false
+    getSelection().selectAllChildren($('log'))
+    $('copy').textContent = 'Text ist markiert, bitte kopieren'
+  }
+  setTimeout(() => { $('copy').textContent = 'Protokoll kopieren' }, 4000)
 }

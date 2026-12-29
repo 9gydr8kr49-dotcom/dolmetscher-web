@@ -1,7 +1,7 @@
 // Lädt die Modelle in Teilen und legt sie auf dem Gerät ab. Beim nächsten Öffnen kommt nichts mehr aus dem Netz.
 const store = 'modelle-2'
 // Die Zahl erhöhen, sobald sich das Verzeichnis ändert, sonst gilt auf dem Gerät weiter das alte.
-const list = 'models/index.json?10'
+const list = 'models/index.json?11'
 let index
 
 async function part(path) {

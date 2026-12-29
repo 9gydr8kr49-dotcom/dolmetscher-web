@@ -7,7 +7,7 @@ import { log, copyLog, lastLines } from './log.js'
 import { background } from './background.js'
 
 const wait = seconds => new Promise(done => setTimeout(done, seconds * 1000))
-const version = 'Prototyp 4'
+const version = 'Prototyp 5'
 let engine, whisper, ears, sound, talk, people, meter, computing = false
 
 /** Führt eine Aufgabe aus und zeigt einen Fehler verständlich an, mit einem Knopf, der weiterhilft. */
@@ -24,7 +24,8 @@ function fail(error) {
   // Safari gibt den Speicher sonst erst spät frei, dann scheitert auch der nächste Versuch.
   engine?.end(); whisper?.end(); ears?.terminate()
   $('log').textContent = lastLines(10)
-  show({ title: 'Das hat nicht geklappt', detail: 'Deine Daten sind noch da. Starte bitte neu. Passiert es wieder, schick mir das Protokoll unter „Hilfe“.', orb: 'warnung', main: ['Neu starten', () => location.reload()] })
+  $('log').hidden = false
+  show({ title: 'Das hat nicht geklappt', detail: 'Deine Daten sind noch da. Starte bitte neu. Passiert es wieder, tippe unten auf „Protokoll kopieren“ und füg es im Chat ein.', orb: 'warnung', main: ['Neu starten', () => location.reload()] })
 }
 
 /** Mikrofon und Ton freigeben. */
@@ -64,7 +65,7 @@ async function load(first) {
     const begin = performance.now()
     if (name === 'ohr') log(`Speicher Ohrstimme ${(await whisper('load')).memory.join('+')} MB`)
     else if (name === 'gehör') {
-      ears = new Worker('ears.js?10&mb=256', { type: 'module' })
+      ears = new Worker('ears.js?11&mb=256', { type: 'module' })
       await new Promise((done, fail) => {
         ears.onmessage = ({ data }) => data.event === 'bereit' ? done() : fail(new Error(data.text))
         ears.onerror = event => fail(new Error(event.message || 'Gehör gestoppt'))
@@ -76,7 +77,7 @@ async function load(first) {
   }
   const { threads, memory } = await engine('about')
   log(`${version}, ${navigator.userAgent.match(/Version\/[\d.]+/)?.[0] ?? 'anderer Browser'}, Kerne ${threads}, Speicher ${memory.join('+')} MB`)
-  const [print, voice] = await Promise.all([kept('abdruck'), kept('stimme')])
+  const [print, voice] = await Promise.all([kept('abdruck-2'), kept('stimme-2')])
   if (print && voice) { await useVoice(print, voice); return home() }
   askMicrophone()
 }
@@ -150,6 +151,13 @@ const texts = [
 ]
 const askVoice = () => show({ step: 2, title: 'Jetzt deine Stimme', detail: 'Du liest zwei kurze Texte vor. Danach spricht der Dolmetscher Englisch mit deiner Stimme. Die Aufnahme bleibt auf dem iPhone.', main: ['Los geht’s', act(record)], more: people && ['Abbrechen', () => { quiet(); home() }] })
 
+/** 24 kHz auf 16 kHz. */
+const lower = sound => Float32Array.from({ length: Math.floor(sound.length / 1.5) }, (_, i) => { const at = i * 1.5, k = Math.floor(at); return sound[k] + ((sound[k + 1] ?? 0) - sound[k]) * (at - k) })
+function imprint(sound) {
+  ears.postMessage({ do: 'imprint', sound, id: 0 })
+  return new Promise((done, fail) => { ears.onmessage = ({ data }) => data.event === 'stimme' ? done(data.print) : data.event === 'fehler' && fail(new Error(data.text)) })
+}
+
 async function record() {
   if (!sound || sound.closed) {
     show({ step: 2, title: 'Mikrofon wird geöffnet' })
@@ -169,7 +177,7 @@ async function record() {
         return spoken > 4 && still > 1.4 || spoken > 14 ? true : passed > (spoken > 0.5 ? 30 : 12) ? false : undefined
       }).finally(end)
       log(`Stimmprobe ${i + 1}: ${(parts.length * 512 / 24000).toFixed(1)} s, Spitze ${loud.toFixed(4)}, ${good ? 'gut' : 'zu wenig Sprache'}`)
-      if (good) { takes.push(trimmed(parts, loud)); break }
+      if (good) { takes.push(joined(parts)); break }
       await new Promise(next => show({ step: 2, title: 'Das war zu kurz', detail: 'Lies bitte den ganzen Text laut vor.', orb: 'warnung', main: ['Noch einmal lesen', next] }))
     }
     show({ step: 2, title: i ? 'Fertig, danke' : 'Sehr gut', orb: 'gut', progress: 1 })
@@ -180,47 +188,75 @@ async function record() {
   computing = true
   show({ step: 2, title: 'Deine Stimme entsteht', detail: 'Das dauert beim ersten Mal bis zu einer halben Minute.', progress: 0.1 })
   const prints = []
-  for (const take of takes) {
-    const low = Float32Array.from({ length: Math.floor(take.length / 1.5) }, (_, i) => { const at = i * 1.5, k = Math.floor(at); return take[k] + ((take[k + 1] ?? 0) - take[k]) * (at - k) })
-    ears.postMessage({ do: 'imprint', sound: low, id: 0 })
-    prints.push(await new Promise((done, fail) => { ears.onmessage = ({ data }) => data.event === 'stimme' ? done(data.print) : data.event === 'fehler' && fail(new Error(data.text)) }))
-  }
+  for (const take of takes) prints.push(await imprint(lower(take)))
   log(`Beide Proben ähneln sich zu ${prints[0].reduce((s, x, i) => s + x * prints[1][i], 0).toFixed(2)}`)
   const mixed = prints[0].map((x, i) => x + prints[1][i]), norm = Math.hypot(...mixed), print = mixed.map(x => x / norm)
   $('progress').value = 0.3
-  const extra = background('engine.js', 512)
-  extra.progress = ({ done, size }) => { $('progress').value = 0.3 + 0.4 * done / size }
-  const { data } = await extra('encodeVoice', takes[1]).finally(() => extra.end())
-  $('progress').value = 0.85
-  await keep('abdruck', print.slice().buffer)
-  await keep('stimme', data.slice().buffer)
-  await useVoice(print.buffer, data.buffer)
+  const extra = background('engine.js', 768)
+  extra.progress = ({ done, size }) => { $('progress').value = 0.3 + 0.2 * done / size }
+  let best
+  try {
+    // Erst die englische Probe entrauscht. Klingt das Ergebnis nicht gut, die anderen Fassungen versuchen.
+    for (const [name, take, clean] of [['Englisch', takes[1], true], ['Englisch ungefiltert', takes[1], false], ['Deutsch', takes[0], true]]) {
+      const made = await extra('encodeVoice', take, clean)
+      $('progress').value = Math.min(0.95, $('progress').value + 0.15)
+      await useVoice(print, made.data)
+      const test = await proof(print)
+      log(`Stimme aus ${name}: Abstand zum Rauschen ${made.clarity.toFixed(0)} dB, ${made.seconds.toFixed(1)} s, verständlich ${Math.round(test.clear * 100)} %, Ähnlichkeit ${test.alike.toFixed(2)}, Speicher ${made.memory.join('+')} MB`)
+      if (!best || test.clear > best.clear + 0.1) best = { ...test, data: made.data }
+      if (best.clear > 0.8) break
+    }
+  } finally { extra.end() }
+  if (best.clear < 0.6) {
+    computing = false
+    show({ step: 2, title: 'Das wurde noch nicht gut', detail: 'Deine Stimme war nicht klar genug zu verstehen. Such dir einen ruhigen Platz und halte das iPhone beim Lesen etwa 30 cm vor den Mund.', orb: 'warnung', main: ['Noch einmal lesen', act(record)] })
+    return
+  }
+  await keep('abdruck-2', print.slice().buffer)
+  await keep('stimme-2', best.data.slice().buffer)
+  await useVoice(print, best.data)
+  example = best.sound
   computing = false
   if (sound.closed) home()
   else await demo()
 }
 
-/** Stille am Anfang weg, auf gleiche Lautstärke, höchstens zwölf Sekunden. */
-function trimmed(parts, loud) {
+function joined(parts) {
   const all = new Float32Array(parts.length * 512)
   parts.forEach((p, i) => all.set(p, i * 512))
-  let start = all.findIndex(x => Math.abs(x) > loud * 0.12)
-  start = Math.max(0, start - 4800)
-  return all.slice(start, start + 288000).map(x => x * 0.7 / loud)
+  return all
 }
 
+const sentence = 'Hello! This is my voice, and now I can speak English with you.'
+const words = text => text.toLowerCase().match(/[a-z]+/g) ?? []
+const known = text => { const heard = new Set(words(text)), all = words(sentence); return all.filter(w => heard.has(w)).length / all.length }
+
+/** Spricht den Probesatz unhörbar und prüft selbst, ob er zu verstehen ist und nach dir klingt. */
+async function proof(print) {
+  const parts = []
+  engine.sounds.set(-3, ({ sound: part }) => parts.push(part))
+  await engine('speak', sentence, -3).finally(() => engine.sounds.delete(-3))
+  const all = new Float32Array(parts.reduce((sum, p) => sum + p.length, 0))
+  parts.reduce((at, p) => (all.set(p, at), at + p.length), 0)
+  const low = lower(all), { text } = await engine('recognize', low, 'en'), made = await imprint(low)
+  return { sound: all, clear: known(text), alike: made.reduce((sum, x, i) => sum + x * print[i], 0) }
+}
+
+let example
 async function demo() {
-  show({ step: 2, title: 'So klingst du auf Englisch', detail: 'Der Ton kommt laut aus dem iPhone.', orb: 'laut' })
-  const before = sound.loudness, switched = await sound.route(sound.speaker)
-  let peak = 0
-  engine.sounds.set(-2, ({ sound: part }) => sound.play(part))
-  const watch = setInterval(() => { peak = Math.max(peak, sound.loudness) }, 30)
-  await engine('speak', 'Hello! This is my voice, and now I can speak English with you.', -2)
-  await sound.silence()
-  clearInterval(watch)
-  engine.sounds.delete(-2)
   stay()
-  log(`Hörprobe: Umschalten ${switched} ms, Mikrofon ${(20 * Math.log10((peak + 1e-5) / (before + 1e-5))).toFixed(0)} dB lauter, ${sound.context.state}`)
+  show({ step: 2, title: 'So klingst du auf Englisch', detail: 'Der Ton kommt laut aus dem iPhone.', orb: 'laut' })
+  const before = sound.loudness, switched = await sound.route(sound.speaker), heard = []
+  // Das Mikrofon hört mit. So steht im Protokoll, ob der Ton wirklich sauber aus dem iPhone kam.
+  const end = sound.tap(16000, part => heard.push(part))
+  sound.play(example)
+  await sound.silence()
+  await wait(0.3)
+  end()
+  stay()
+  const all = joined(heard)
+  const { text } = await engine('recognize', all, 'en'), loud = Math.sqrt(all.reduce((sum, x) => sum + x * x, 0) / all.length)
+  log(`Hörprobe: Umschalten ${switched} ms, Mikrofon ${(20 * Math.log10((loud + 1e-5) / (before + 1e-5))).toFixed(0)} dB lauter, davon verstanden ${Math.round(known(text) * 100)} %, ${sound.context.sampleRate} Hz, ${sound.context.state}`)
   show({ step: 2, title: 'Hast du dich gehört?', detail: 'Wenn es zu leise war, drück am iPhone auf „Lauter“ und hör es dir noch einmal an.', main: ['Ja, weiter', () => { quiet(); home() }], more: ['Noch einmal anhören', act(demo)] })
 }
 

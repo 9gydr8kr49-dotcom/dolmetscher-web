@@ -47,10 +47,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 #main{background:var(--blue);color:#fff}
 #more{background:var(--soft);margin-top:10px}
 :focus-visible{outline:3px solid var(--blue);outline-offset:3px}
-details{margin-top:6px;font-size:15px;color:var(--quiet)}
-summary{min-height:44px;display:flex;align-items:center;justify-content:center;list-style:none;cursor:pointer}
-summary::-webkit-details-marker{display:none}
-#copy{border:0;background:none;min-height:44px;padding:0;text-decoration:underline}
+#copy{display:block;width:100%;border:0;background:none;min-height:44px;margin-top:6px;font-size:15px;color:var(--quiet);text-decoration:underline;text-underline-offset:3px}
 #log{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;margin:0;max-height:24vh;overflow-y:auto;-webkit-user-select:text;user-select:text}
 /* Beim Vorlesen zählt der Text, er muss ohne Scrollen auf das iPhone passen. */
 main:has(#text:not(:empty)){padding-block:12px}
