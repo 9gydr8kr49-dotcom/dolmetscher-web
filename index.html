@@ -12,16 +12,18 @@ h1{font-size:28px;line-height:1.15;margin:0 0 8px}
 button{font:600 17px/1 inherit;font-family:inherit;min-height:52px;padding:0 20px;border:0;border-radius:14px;background:#0a66ff;color:#fff;width:100%;margin-top:12px}
 button.plain{background:color-mix(in srgb,CanvasText 12%,Canvas);color:CanvasText}
 button:disabled{opacity:.5}
+#ask{display:none}
 #status{font-weight:600;min-height:3em;margin:20px 0 0}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;background:color-mix(in srgb,CanvasText 8%,Canvas);padding:12px;border-radius:12px}
 </style>
 </head>
 <body>
-<h1>Vierter Tontest</h1>
-<p>Verbinde die AirPods und setz sie ein. Der Test sagt dir jeden Schritt an und dauert knapp zwei Minuten. Bitte leise sein, solange Töne laufen. Es wird nichts aufgenommen oder verschickt.</p>
+<h1>Fünfter Tontest</h1>
+<p>Verbinde die AirPods und setz sie ein. Der Test sagt dir jeden Schritt an und dauert gut eine Minute. Bitte leise sein, solange Töne laufen. Es wird nichts aufgenommen oder verschickt.</p>
 <button id="next">Test starten</button>
 <p id="status" role="status"></p>
+<div id="ask"><button id="all">Immer dort, wo es angesagt war</button><button id="some" class="plain">Manchmal falsch oder gar nicht</button><button id="never" class="plain">Nie aus dem iPhone</button></div>
 <div id="result" hidden><button id="copy">Ergebnis kopieren</button><pre id="log"></pre></div>
-<script src="tontest.js?4"></script>
+<script src="tontest.js?5"></script>
 </body>
 </html>
