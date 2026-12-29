@@ -1,5 +1,7 @@
 // Lädt die Modelle in Teilen und legt sie auf dem Gerät ab. Beim nächsten Öffnen kommt nichts mehr aus dem Netz.
 const store = 'modelle-2'
+// Die Zahl erhöhen, sobald sich das Verzeichnis ändert, sonst gilt auf dem Gerät weiter das alte.
+const list = 'models/index.json?10'
 let index
 
 async function part(path) {
@@ -14,7 +16,7 @@ async function part(path) {
 }
 
 export async function bytes(name, progress) {
-  index ??= JSON.parse(new TextDecoder().decode(await part('models/index.json')))
+  index ??= JSON.parse(new TextDecoder().decode(await part(list)))
   const { bytes: size, parts } = index[name], all = new Uint8Array(size)
   let at = 0
   for (const name of parts) {
@@ -32,7 +34,7 @@ const own = 'ich-1'
 export async function keep(name, data) { await (await caches.open(own)).put(`/${name}`, new Response(data)) }
 export async function kept(name) { return (await (await caches.open(own)).match(`/${name}`))?.arrayBuffer() }
 export async function loaded() {
-  const cache = await caches.open(store), first = await cache.match('models/index.json')
+  const cache = await caches.open(store), first = await cache.match(list)
   if (!first) return false
   const have = new Set((await cache.keys()).map(r => r.url.split('/').pop()))
   return Object.values(await first.json()).every(entry => entry.parts.every(p => have.has(p)))
