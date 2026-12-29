@@ -1,6 +1,6 @@
 'use strict'
-// Zweiter Test. Safari wählt einen Ausgang nur direkt nach einem Antippen. Im Gespräch tippt aber niemand.
-// Deshalb: einmal beim Start antippen und danach auf Wegen umschalten, die kein Antippen brauchen.
+// Dritter Test: einmal antippen, danach schaltet die Seite selbst zwischen iPhone-Lautsprecher und AirPods um.
+// Der zuletzt gewählte Ausgang gilt in Safari für alles, was die Seite abspielt.
 const $ = id => document.getElementById(id)
 const lines = []
 const wait = seconds => new Promise(done => setTimeout(done, seconds * 1000))
@@ -11,13 +11,13 @@ function log(text) {
   $('log').textContent = lines.join('\n')
 }
 
-function samples() {
-  const count = Math.round(rate * length)
-  return Float32Array.from({ length: count }, (_, i) => Math.sin(2 * Math.PI * frequency * i / rate) * Math.min(1, i / 1200, (count - i) / 1200) * 0.7)
+function samples(seconds = length, volume = 0.7) {
+  const count = Math.round(rate * seconds)
+  return Float32Array.from({ length: count }, (_, i) => Math.sin(2 * Math.PI * frequency * i / rate) * Math.min(1, i / 1200, (count - i) / 1200) * volume)
 }
 
-function wave() {
-  const data = samples(), view = new DataView(new ArrayBuffer(44 + data.length * 2))
+function wave(seconds, volume) {
+  const data = samples(seconds, volume), view = new DataView(new ArrayBuffer(44 + data.length * 2))
   const text = (at, value) => [...value].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)))
   text(0, 'RIFF'); view.setUint32(4, 36 + data.length * 2, true); text(8, 'WAVEfmt ')
   view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true)
@@ -54,11 +54,6 @@ async function measure(start) {
 }
 
 const url = wave()
-function element() {
-  const audio = new Audio(url)
-  audio.preload = 'auto'
-  return audio
-}
 async function playElement(audio) {
   audio.currentTime = 0
   await audio.play()
@@ -72,7 +67,6 @@ async function playContext(target) {
   node.connect(target.destination)
   node.start()
 }
-const session = type => { if (navigator.audioSession) navigator.audioSession.type = type }
 
 function tapped(text, action) {
   $('status').textContent = text
@@ -103,61 +97,100 @@ async function step(name, start, ask) {
   } catch (error) { log(`${name}: ${error.name} ${error.message}`) }
 }
 
-/** Zwei Wege abwechselnd: Man sieht an den Zahlen, ob wirklich umgeschaltet wird. */
-async function alternate(name, first, second) {
-  $('status').textContent = 'Jetzt im Wechsel …'
-  const values = []
-  for (let i = 0; i < 6; i++) {
-    try { values.push((await measure(i % 2 ? second : first)).level.toFixed(0)) } catch (error) { values.push(error.name) }
-  }
-  log(`Wechsel ${name}: ${values.join(' | ')}`)
+/** Kurzes, fast unhörbares Stück. Endet eines, das durch Antippen freigeschaltet wurde, erlaubt Safari eine Sekunde
+ *  lang auch die Wahl des Ausgangs. So kann die App im Gespräch selbst umschalten. */
+const key = new Audio(wave(0.06, 0.001))
+const voice = new Audio(url)
+
+async function choose(device) {
+  const ended = new Promise((done, fail) => {
+    key.onended = done
+    setTimeout(() => fail(new Error('Schaltstück endet nicht')), 2000)
+  })
+  key.currentTime = 0
+  await key.play()
+  await ended
+  await voice.setSinkId(device.deviceId)
 }
 
-async function test() {
-  log(navigator.userAgent.match(/Version\/[\d.]+/)?.[0] ?? navigator.userAgent)
-  await stream.getAudioTracks()[0].applyConstraints({}).catch(() => {})
-  const devices = await navigator.mediaDevices.enumerateDevices()
-  const own = devices.find(d => d.kind === 'audioinput' && !/airpods/i.test(d.label))
-  if (own) {
-    stream.getTracks().forEach(track => track.stop())
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, deviceId: { exact: own.deviceId } } })
-  }
+async function listen(audio) {
+  stream?.getTracks().forEach(track => track.stop())
+  stream = await navigator.mediaDevices.getUserMedia({ audio })
   analyser = context.createAnalyser()
   analyser.fftSize = 4096
   analyser.smoothingTimeConstant = 0
   context.createMediaStreamSource(stream).connect(analyser)
+}
+
+/** Klärt eindeutig, ob der Lautsprecher klingt: langer Ton, ein Ohr frei, iPhone direkt am Ohr. */
+async function findSpeaker(own) {
+  const exact = own && { deviceId: { exact: own.deviceId } }
+  const raw = { ...exact, echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+  const type = value => { if (navigator.audioSession) navigator.audioSession.type = value }
+  const ways = [
+    ['Mikrofon offen', async () => {}],
+    ['Sitzung play-and-record', async () => type('play-and-record')],
+    ['Mikrofon mit Echounterdrückung', () => listen({ ...exact, echoCancellation: true })],
+    ['Mikrofon zu', async () => { stream.getTracks().forEach(track => track.stop()); type('playback') }],
+  ]
+  for (const [name, prepare] of ways) {
+    await prepare()
+    const chosen = await tapped('Nimm einen AirPod aus dem Ohr und halte ihn in der Hand. Tippe auf „Weiter“, halte das iPhone unten ans freie Ohr und drück ein paarmal auf „Lauter“.', () => {
+      voice.loop = true
+      voice.currentTime = 0
+      return Promise.all([key.play(), voice.setSinkId(speaker.deviceId), voice.play()]).then(() => 'gewählt', e => `${e.name} ${e.message}`)
+    })
+    $('status').textContent = 'Der Ton läuft jetzt 10 Sekunden. Kommt er unten aus dem iPhone?'
+    const values = []
+    for (let i = 0; i < 40; i++) { await wait(0.25); values.push(level()) }
+    const paused = voice.paused
+    voice.pause()
+    voice.loop = false
+    values.sort((x, y) => x - y)
+    const heard = await whereWasIt()
+    log(`${name}: ${chosen}${paused ? ', Ton wurde angehalten' : ''}, ${Number.isFinite(values[24]) ? values[24].toFixed(0) + ' dB' : 'kein Pegel'}, gehört: ${heard}`)
+    if (heard === 'aus dem iPhone') return true
+  }
+  return false
+}
+
+async function test() {
+  log(navigator.userAgent.match(/Version\/[\d.]+/)?.[0] ?? navigator.userAgent)
+  const devices = await navigator.mediaDevices.enumerateDevices()
+  const own = devices.find(d => d.kind === 'audioinput' && !/airpods/i.test(d.label))
+  await listen({ ...(own && { deviceId: { exact: own.deviceId } }), echoCancellation: false, noiseSuppression: false, autoGainControl: false })
   const outputs = devices.filter(d => d.kind === 'audiooutput')
   speaker = outputs.find(d => /lautsprecher|speaker/i.test(d.label)) ?? outputs[1]
   airpods = outputs.find(d => /airpods/i.test(d.label) && !/^(standard|default)/i.test(d.label)) ?? outputs[0]
-  log(`Mikrofon: ${stream.getAudioTracks()[0].label}, Ausgänge: ${speaker?.label} / ${airpods?.label}, Kontext mit Ausgangswahl: ${'setSinkId' in AudioContext.prototype}`)
-  await wait(0.5)
-  await step('Ruhe', async () => {})
+  log(`Mikrofon: ${stream.getAudioTracks()[0].label}, Ausgänge: ${speaker?.label} / ${airpods?.label}`)
 
-  const plain = element(), loud = element(), quiet = element()
-  await step('Ohne Auswahl', () => playElement(plain), true)
+  if (!await findSpeaker(own)) {
+    log('iPhone-Lautsprecher auf keinem Weg gehört, Umschalten nicht geprüft')
+    return
+  }
+  // Ab hier wird nicht mehr getippt. Nach sechs Sekunden gilt das letzte Antippen in Safari nicht mehr.
+  $('status').textContent = 'Gut. Leg das iPhone vor dich und lass das eine Ohr frei. Ab jetzt nur zuhören, gleich geht es weiter …'
+  await wait(6)
 
-  let chosen = await tapped('Tippe auf „Weiter“.', () => loud.setSinkId(speaker.deviceId).then(() => 'gewählt', e => e.name))
-  log(`Lautsprecher nach Antippen: ${chosen}`)
-  await step('Lautsprecher gewählt', () => playElement(loud), true)
-  await step('Danach ohne Auswahl', () => playElement(plain), true)
-  await step('Danach Sitzung playback', () => { session('playback'); return playElement(plain) }, true)
-  await alternate('Sitzung play-and-record / playback', () => { session('play-and-record'); return playElement(loud) }, () => { session('playback'); return playElement(plain) })
-  await alternate('Sitzung auto / playback', () => { session('auto'); return playElement(loud) }, () => { session('playback'); return playElement(plain) })
-  session('auto')
+  for (const [name, start] of [['Spieler', () => playElement(voice)], ['Kontext', () => playContext(context)]]) {
+    const levels = [], times = []
+    for (let i = 0; i < 8; i++) {
+      $('status').textContent = i % 2 ? 'Jetzt sollte es im Ohr klingen …' : 'Jetzt sollte es aus dem iPhone klingen …'
+      try {
+        const begin = performance.now()
+        await choose(i % 2 ? airpods : speaker)
+        times.push((performance.now() - begin).toFixed(0))
+        levels.push((await measure(start)).level.toFixed(0))
+      } catch (error) { levels.push(`${error.name} ${error.message}`) }
+    }
+    log(`${name}, iPhone und Ohr im Wechsel: ${levels.join(' | ')} dB, Umschalten ${times.join(', ')} ms`)
+  }
 
-  chosen = await tapped('Noch einmal auf „Weiter“ tippen.', () => Promise.all([loud.setSinkId(speaker.deviceId), quiet.setSinkId(airpods.deviceId)]).then(() => 'gewählt', e => e.name))
-  log(`Beide nach einem Antippen: ${chosen}`)
-  await alternate('zwei Spieler mit eigenem Ausgang', () => playElement(loud), () => playElement(quiet))
-  await step('Spieler für die AirPods', () => playElement(quiet), true)
-
-  // Beim Anlegen eines Kontextes darf der Ausgang laut Standard ohne Antippen genannt werden.
-  const contexts = []
-  const fresh = device => { const c = new AudioContext({ sinkId: device.deviceId }); contexts.push(c); return playContext(c).then(() => wait(0)) }
-  await alternate('neue Kontexte je Ausgang', () => fresh(speaker), () => fresh(airpods))
-  contexts.forEach(c => c.close().catch(() => {}))
-  const a = new AudioContext({ sinkId: speaker.deviceId }), b = new AudioContext({ sinkId: airpods.deviceId })
-  await alternate('zwei Kontexte, der andere pausiert', async () => { await b.suspend(); await playContext(a) }, async () => { await a.suspend(); await playContext(b) })
-  a.close(); b.close()
+  $('status').textContent = 'Kurze Pause von 15 Sekunden, bitte warten …'
+  await wait(15)
+  for (const [name, device] of [['iPhone', speaker], ['Ohr', airpods]]) {
+    await step(`Nach der Pause, Ziel ${name}`, async () => { await choose(device); await playElement(voice) }, true)
+  }
 }
 
 $('next').onclick = async () => {
