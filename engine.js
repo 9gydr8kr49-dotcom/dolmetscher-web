@@ -28,30 +28,46 @@ async function loadASR() {
 const memory = result => Object.fromEntries(Array.from({ length: layers }, (_, i) => [`decoder_mems_list_${i}`, result[`next_decoder_mem_list_${i}`]]))
 
 /** `sound` ist Mono mit 16 kHz. */
-async function recognize(sound, language) {
+async function recognize(sound, language) { return decode(await listen(sound), language) }
+
+/** Welche Sprache war das? Beide versuchen, das sicherere Ergebnis zählt. Das Hören wird nur einmal gerechnet. */
+async function recognizeEither(sound, languages) {
+  const known = await listen(sound), all = []
+  for (const language of languages) all.push({ language, ...await decode(known, language) })
+  all.sort((a, b) => b.sure - a.sure)
+  return { ...all[0], lead: all[0].sure - all[1].sure }
+}
+
+async function listen(sound) {
   const { features, length } = mel.process(sound)
   const turned = new Float32Array(features.length)
   for (let m = 0; m < 128; m++) for (let t = 0; t < length; t++) turned[t * 128 + m] = features[m * length + t]
-  const begin = performance.now()
   const heard = await encoder.run({ x: new ort.Tensor('float32', turned, [1, length, 128]), x_len: new ort.Tensor('int64', BigInt64Array.of(BigInt(length)), [1]) })
   // Was nur vom Gehörten abhängt, einmal rechnen statt für jedes Wortstück.
-  const known = await prepare.run({ enc_states: heard.enc_states, enc_mask: heard.enc_mask })
-  const encoded = performance.now() - begin
+  return { length, known: await prepare.run({ enc_states: heard.enc_states, enc_mask: heard.enc_mask }) }
+}
+
+async function decode({ length, known }, language) {
   const id = name => tokens.indexOf(`<|${name}|>`)
   const prompt = ['startofcontext', 'startoftranscript', 'emo:undefined', language, language, 'pnc', 'noitn', 'notimestamp', 'nodiarize'].map(id)
   let mems = Object.fromEntries(Array.from({ length: layers }, (_, i) => [`decoder_mems_list_${i}`, new ort.Tensor('float32', new Float32Array(0), [1, 0, width])]))
-  let next, place = 0
-  const step = async token => {
+  let next, place = 0, sure = 0, likely
+  const end = id('endoftext')
+  const step = async (token, start) => {
     const result = await decoder.run({ decoder_input_ids: new ort.Tensor('int32', Int32Array.of(token, place++), [1, 2]), ...mems, ...known })
     mems = memory(result)
     const scores = result.logits.data
     next = 0
-    for (let i = 1; i < scores.length; i++) if (scores[i] > scores[next]) next = i
+    for (let i = 1; i < scores.length; i++) if (scores[i] > scores[next] && !(start && tokens[i].startsWith('<|'))) next = i
+    let sum = 0
+    for (const x of scores) sum += Math.exp(x - scores[next])
+    likely = -Math.log(sum)
   }
-  for (const token of prompt) await step(token)
-  const end = id('endoftext'), words = [], limit = Math.ceil(length / 100 * 8) + 8
-  while (next !== end && words.length < limit) { words.push(tokens[next]); await step(next) }
-  return { text: words.filter(w => !/^<\|/.test(w)).join('').replace(/▁/g, ' ').trim(), encoded: Math.round(encoded) }
+  // Manchmal hält das Modell klar Gesprochenes für leer. Das Gehör hat aber Sprache gemeldet, also muss ein Wort kommen.
+  for (const [i, token] of prompt.entries()) await step(token, i === prompt.length - 1)
+  const words = [], limit = Math.ceil(length / 100 * 8) + 8
+  while (next !== end && words.length < limit) { sure += likely; words.push(tokens[next]); await step(next) }
+  return { text: words.filter(w => !/^<\|/.test(w)).join('').replace(/▁/g, ' ').replace(/\s+([.,!?])/g, '$1').trim(), sure: (sure + likely) / (words.length + 1) }
 }
 
 // --- Übersetzung (Mozilla, MPL 2.0) ---
@@ -148,7 +164,7 @@ async function speak(text, id) {
   return { first, speed: made.rtfx }
 }
 
-const work = { loadASR, loadMT, loadTTS, recognize, translate, encodeVoice, useVoice, speak, about: () => ({ threads: ort.env.wasm.numThreads, memory: memories.map(m => m.buffer.byteLength >> 20) }) }
+const work = { loadASR, loadMT, loadTTS, recognize, recognizeEither, translate, encodeVoice, useVoice, speak, about: () => ({ threads: ort.env.wasm.numThreads, memory: memories.map(m => m.buffer.byteLength >> 20) }) }
 let queue = Promise.resolve()
 onmessage = ({ data: { id, name, args } }) => {
   queue = queue.then(async () => {

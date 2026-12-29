@@ -7,7 +7,7 @@ import { log, copyLog, lastLines } from './log.js'
 import { background } from './background.js'
 
 const wait = seconds => new Promise(done => setTimeout(done, seconds * 1000))
-const version = 'Prototyp 5'
+const version = 'Prototyp 6'
 let engine, whisper, ears, sound, talk, people, meter, computing = false
 
 /** Führt eine Aufgabe aus und zeigt einen Fehler verständlich an, mit einem Knopf, der weiterhilft. */
@@ -65,7 +65,7 @@ async function load(first) {
     const begin = performance.now()
     if (name === 'ohr') log(`Speicher Ohrstimme ${(await whisper('load')).memory.join('+')} MB`)
     else if (name === 'gehör') {
-      ears = new Worker('ears.js?11&mb=256', { type: 'module' })
+      ears = new Worker('ears.js?12&mb=256', { type: 'module' })
       await new Promise((done, fail) => {
         ears.onmessage = ({ data }) => data.event === 'bereit' ? done() : fail(new Error(data.text))
         ears.onerror = event => fail(new Error(event.message || 'Gehör gestoppt'))
@@ -186,7 +186,7 @@ async function record() {
   }
   // Ab hier wird nur noch gerechnet. Das Mikrofon bleibt für die Hörprobe offen.
   computing = true
-  show({ step: 2, title: 'Deine Stimme entsteht', detail: 'Das dauert beim ersten Mal bis zu einer halben Minute.', progress: 0.1 })
+  show({ step: 2, title: 'Deine Stimme entsteht', detail: 'Das dauert beim ersten Mal bis zu einer Minute.', progress: 0.1 })
   const prints = []
   for (const take of takes) prints.push(await imprint(lower(take)))
   log(`Beide Proben ähneln sich zu ${prints[0].reduce((s, x, i) => s + x * prints[1][i], 0).toFixed(2)}`)
@@ -196,15 +196,15 @@ async function record() {
   extra.progress = ({ done, size }) => { $('progress').value = 0.3 + 0.2 * done / size }
   let best
   try {
-    // Erst die englische Probe entrauscht. Klingt das Ergebnis nicht gut, die anderen Fassungen versuchen.
+    // Welche Fassung am ähnlichsten klingt, hängt von Raum und Stimme ab. Also alle ausprobieren und vergleichen.
     for (const [name, take, clean] of [['Englisch', takes[1], true], ['Englisch ungefiltert', takes[1], false], ['Deutsch', takes[0], true]]) {
       const made = await extra('encodeVoice', take, clean)
       $('progress').value = Math.min(0.95, $('progress').value + 0.15)
       await useVoice(print, made.data)
       const test = await proof(print)
       log(`Stimme aus ${name}: Abstand zum Rauschen ${made.clarity.toFixed(0)} dB, ${made.seconds.toFixed(1)} s, verständlich ${Math.round(test.clear * 100)} %, Ähnlichkeit ${test.alike.toFixed(2)}, Speicher ${made.memory.join('+')} MB`)
-      if (!best || test.clear > best.clear + 0.1) best = { ...test, data: made.data }
-      if (best.clear > 0.8) break
+      const worth = Math.min(test.clear, 0.85) * 2 + test.alike
+      if (!best || worth > best.worth) best = { ...test, worth, data: made.data }
     }
   } finally { extra.end() }
   if (best.clear < 0.6) {
@@ -245,7 +245,7 @@ async function proof(print) {
 let example
 async function demo() {
   stay()
-  show({ step: 2, title: 'So klingst du auf Englisch', detail: 'Der Ton kommt laut aus dem iPhone.', orb: 'laut' })
+  show({ step: 2, title: 'So klingst du auf Englisch', detail: 'Drück jetzt am iPhone auf „Lauter“, bis es gut zu hören ist. So laut hört dich später dein Gegenüber.', orb: 'laut' })
   const before = sound.loudness, switched = await sound.route(sound.speaker), heard = []
   // Das Mikrofon hört mit. So steht im Protokoll, ob der Ton wirklich sauber aus dem iPhone kam.
   const end = sound.tap(16000, part => heard.push(part))
@@ -257,7 +257,7 @@ async function demo() {
   const all = joined(heard)
   const { text } = await engine('recognize', all, 'en'), loud = Math.sqrt(all.reduce((sum, x) => sum + x * x, 0) / all.length)
   log(`Hörprobe: Umschalten ${switched} ms, Mikrofon ${(20 * Math.log10((loud + 1e-5) / (before + 1e-5))).toFixed(0)} dB lauter, davon verstanden ${Math.round(known(text) * 100)} %, ${sound.context.sampleRate} Hz, ${sound.context.state}`)
-  show({ step: 2, title: 'Hast du dich gehört?', detail: 'Wenn es zu leise war, drück am iPhone auf „Lauter“ und hör es dir noch einmal an.', main: ['Ja, weiter', () => { quiet(); home() }], more: ['Noch einmal anhören', act(demo)] })
+  show({ step: 2, title: 'Hast du dich gehört?', detail: 'Zu leise? Dann hör es dir noch einmal an und drück währenddessen am iPhone auf „Lauter“.', main: ['Ja, weiter', () => { quiet(); home() }], more: ['Noch einmal anhören', act(demo)] })
 }
 
 // --- Fertig eingerichtet ---

@@ -31,10 +31,11 @@ export class Talk {
   stimme({ id, print }) {
     const job = this.jobs.get(id)
     if (!job) return
-    Object.assign(job, this.people.decide(print, job.seconds))
-    if (!this.playing && job.who !== 'fremd') this.say(job.who === 'ich' ? 'Du sprichst' : 'Dein Gegenüber spricht', '', job.who)
-    if (job.who === 'ich' && !this.playing) this.sound.arm()?.catch(() => {})
-    job.result = job.who === 'fremd' ? Promise.resolve() : this.understand(job)
+    job.print = print
+    job.alike = this.people.compare(print)
+    job.who = this.people.sure(job.alike)
+    this.announce(job)
+    job.result = this.understand(job)
     job.result.catch(() => {})
   }
   weiter({ id }) { const job = this.jobs.get(id); if (job) { job.stale = true; this.jobs.delete(id) } }
@@ -52,10 +53,27 @@ export class Talk {
   }
   fehler({ text }) { log(`Gehör: ${text}`) }
 
+  /** Zeigt sofort, wen die Seite erkannt hat. */
+  announce({ who }) {
+    if (this.playing || !who) return
+    if (who === 'fremd') return this.say('Ich höre zu', 'Eine andere Stimme habe ich nicht übersetzt.', 'hören')
+    this.say(who === 'ich' ? 'Du sprichst' : 'Dein Gegenüber spricht', '', who)
+    if (who === 'ich') this.sound.arm()?.catch(() => {})
+  }
+
   async understand(job) {
-    const [from, to] = job.who === 'ich' ? ['de', 'en'] : ['en', 'de']
-    const heard = await this.engine('recognize', job.sound, from)
+    const voice = !!job.who
+    const heard = voice ? await this.engine('recognize', job.sound, job.who === 'ich' ? 'de' : 'en') : await this.engine('recognizeEither', job.sound, ['de', 'en'])
     if (job.stale) return
+    const loudness = Math.sqrt(job.sound.reduce((sum, x) => sum + x * x, 0) / job.sound.length)
+    if (!voice) {
+      job.who = this.people.byLanguage(job.alike, heard.language === 'de', job.seconds, loudness)
+      job.why = `Sprache ${heard.language}, Vorsprung ${heard.lead.toFixed(2)}`
+      this.announce(job)
+    }
+    this.people.learn(job.who, job.print, job.alike, job.seconds, loudness)
+    if (job.who === 'fremd') return
+    const [from, to] = job.who === 'ich' ? ['de', 'en'] : ['en', 'de']
     job.text = heard.text
     job.heard = heard.time
     if (!/\p{L}/u.test(job.text)) return
@@ -67,8 +85,8 @@ export class Talk {
 
   async deliver(job) {
     await job.result
-    const { sound } = this, who = `${job.who} (ich ${job.me.toFixed(2)}, Gegenüber ${job.partner.toFixed(2)}), ${job.seconds.toFixed(1)} s`
-    if (!job.translated) { log(`${who}: übergangen`); return this.listening() }
+    const { sound } = this, who = `${job.who} (ich ${job.alike.me.toFixed(2)}, Gegenüber ${job.alike.partner.toFixed(2)}, ${job.why ?? 'Stimme'}), ${job.seconds.toFixed(1)} s`
+    if (!job.translated) { log(`${who}: übergangen`); return job.who !== 'fremd' && this.listening() }
     bubble(job)
     const mine = job.who === 'ich', loud = mine || !sound.ear, voice = mine ? this.engine : this.whisper
     this.playing = true
@@ -83,6 +101,7 @@ export class Talk {
     speaking.catch(() => {})
     const switched = await sound.route(mine ? sound.speaker : sound.ear)
     pending.forEach(play); pending = null
+    log(`Ausgang ${(mine ? sound.speaker : sound.ear)?.label ?? 'fest'}`)
     const watch = setInterval(() => { peak = Math.max(peak, sound.loudness) }, 30)
     const { speed } = await speaking.finally(() => voice.sounds.delete(job.id))
     await sound.silence()

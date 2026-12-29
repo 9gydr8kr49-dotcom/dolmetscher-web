@@ -13,6 +13,14 @@ function clip(seconds) {
   return URL.createObjectURL(new Blob([view.buffer], { type: 'audio/wav' }))
 }
 
+function biquad(kind, frequency, q, decibel, rate) {
+  const w = 2 * Math.PI * frequency / rate, c = Math.cos(w), alpha = Math.sin(w) / (2 * q), A = 10 ** (decibel / 40)
+  const [b0, b1, b2, a0, a1, a2] = kind === 'high'
+    ? [(1 + c) / 2, -1 - c, (1 + c) / 2, 1 + alpha, -2 * c, 1 - alpha]
+    : [1 + alpha * A, -2 * c, 1 - alpha * A, 1 + alpha / A, -2 * c, 1 - alpha / A]
+  return { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0, z1: 0, z2: 0 }
+}
+
 export class Sound {
   /** Endet dieses fast stille Stück, erlaubt Safari eine Sekunde lang die Wahl des Ausgangs, auch ohne Antippen. */
   key = new Audio(clip(0.06))
@@ -51,9 +59,10 @@ export class Sound {
       this.listen()
       this.tries.push(await this.check())
     }
-    const outputs = devices.filter(d => d.kind === 'audiooutput')
-    this.speaker = outputs.find(d => /lautsprecher|speaker/i.test(d.label))
-    this.ear = outputs.find(d => d !== this.speaker && !/lautsprecher|speaker|empfänger|receiver|^(standard|default)/i.test(d.label))
+    // „Standard - Lautsprecher“ heißt nur, was gerade gilt, und ändert sich beim Umschalten. Immer den festen Eintrag nehmen.
+    const outputs = devices.filter(d => d.kind === 'audiooutput'), fixed = outputs.filter(d => d.deviceId !== 'default' && !/^(standard|default)\b/i.test(d.label))
+    this.speaker = fixed.find(d => /lautsprecher|speaker/i.test(d.label)) ?? outputs.find(d => /lautsprecher|speaker/i.test(d.label))
+    this.ear = fixed.find(d => d !== this.speaker && !/lautsprecher|speaker|empfänger|receiver/i.test(d.label))
     this.current = undefined
     return { microphone: this.stream.getAudioTracks()[0].label, ear: this.ear?.label, silent: this.tries.at(-1) !== 'gut', tries: this.tries.join(', ') }
   }
@@ -113,6 +122,8 @@ export class Sound {
     await this.switcher.setSinkId(device.deviceId)
     this.current = device
     await this.awake()
+    // Gleich nach dem Umschalten verschluckt das iPhone den Anfang.
+    this.until = Math.max(this.until ?? 0, this.context.currentTime + 0.25)
     return Math.round(performance.now() - begin)
   }
 
@@ -135,19 +146,38 @@ export class Sound {
   /** Übliche Lautstärke je Stimme. Die beiden Stimmen haben verschiedene Abtastraten. */
   usual = {}
 
-  /** Bringt jede Stimme auf dieselbe hohe Lautstärke. Spitzen werden weich begrenzt statt abgeschnitten. */
+  /** Bringt jede Stimme auf dieselbe Lautstärke. Aus dem kleinen Lautsprecher zählen vor allem die Mitten: Tiefen, die er
+   *  ohnehin nicht schafft, kosten nur Reserve. Spitzen werden weich begrenzt statt abgeschnitten. */
   louder(sound, rate) {
-    const step = Math.round(rate / 50), usual = this.usual
+    const loud = this.current === this.speaker || !this.ear
+    if (loud) sound = this.shape(sound, rate)
+    const step = Math.round(rate / 50), usual = this.usual, name = `${rate}${loud}`
     for (let at = 0; at + step <= sound.length; at += step) {
       let sum = 0
       for (let i = at; i < at + step; i++) sum += sound[i] * sound[i]
       const now = Math.sqrt(sum / step)
       // Nur gesprochene Stellen zählen, Pausen nicht.
-      if (now > 0.02) usual[rate] = usual[rate] ? usual[rate] * 0.97 + now * 0.03 : now
+      if (now > 0.015) usual[name] = usual[name] ? usual[name] * 0.97 + now * 0.03 : now
     }
-    const gain = Math.min(12, 0.4 / (usual[rate] ?? 0.1))
+    const gain = Math.min(12, (loud ? 0.32 : 0.2) / (usual[name] ?? 0.1))
     return sound.map(x => Math.tanh(x * gain) * 0.98)
   }
+
+  /** Hochpass bei 220 Hz und 5 dB mehr um 2,8 kHz. Der Zustand läuft über die Stücke weiter, sonst knackt es. */
+  shape(sound, rate) {
+    const filters = this.filters[rate] ??= [biquad('high', 220, 0.7, 0, rate), biquad('peak', 2800, 0.8, 5, rate)]
+    const out = sound.slice()
+    for (const f of filters) {
+      for (let i = 0; i < out.length; i++) {
+        const x = out[i], y = f.b0 * x + f.z1
+        f.z1 = f.b1 * x - f.a1 * y + f.z2
+        f.z2 = f.b2 * x - f.a2 * y
+        out[i] = y
+      }
+    }
+    return out
+  }
+  filters = {}
 
   /** Wartet, bis alles gespielt ist. */
   async silence() {

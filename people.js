@@ -1,30 +1,35 @@
-// Wer spricht? Vergleicht Stimmabdrücke: ich, das Gegenüber oder jemand Fremdes.
+// Wer spricht? Vergleicht Stimmabdrücke. Kurze Sätze reichen dafür oft nicht, dann entscheidet die Sprache.
 const alike = (a, b) => a && b ? a.reduce((sum, x, i) => sum + x * b[i], 0) : -1
-const clear = 0.45, faint = 0.25, forgotten = 25000
+const clear = 0.45, recent = 8000
 
 export class People {
   constructor(me) { this.me = me }
-  decide(print, seconds, now = performance.now()) {
-    const me = alike(this.me, print), partner = alike(this.partner, print)
-    const who = this.#who(me, partner, seconds, now)
-    if (who === 'partner') {
-      if (!this.partner) this.partner = print
-      else if (partner >= clear) {
-        const mixed = this.partner.map((x, i) => x * 0.8 + print[i] * 0.2), norm = Math.hypot(...mixed)
-        this.partner = mixed.map(x => x / norm)
-      }
-      this.last = now
-    }
-    return { who, me, partner }
+
+  compare(print) { return { me: Math.max(alike(this.me, print), alike(this.near?.print, print)), partner: alike(this.other?.print, print) } }
+
+  /** Nur bei eindeutiger Stimme, sonst undefined. */
+  sure({ me, partner }) {
+    if (me >= clear && me >= partner + 0.1) return 'ich'
+    if (partner >= clear && partner >= me + 0.1) return 'partner'
   }
-  #who(me, partner, seconds, now) {
-    if (me >= clear && me >= partner) return 'ich'
-    if (partner >= clear) return 'partner'
-    if (me >= faint && me > partner) return 'ich'
-    if (!this.partner) return 'partner'
-    if (partner >= faint || seconds < 1.2) return 'partner'
-    // Eine deutlich andere Stimme: nur übernehmen, wenn das Gegenüber länger still war.
-    if (now - this.last > forgotten) { this.partner = null; return 'partner' }
-    return 'fremd'
+
+  /** Mit bekannter Sprache: Ich spreche `mine`, das Gegenüber die andere. */
+  byLanguage({ me, partner }, own, seconds, loudness, now = performance.now()) {
+    if (own) return me >= 0.12 || seconds < 1.2 ? 'ich' : 'fremd'
+    // Nebengespräch: Das Gegenüber sprach gerade noch, und diese Stimme ist anders und deutlich leiser.
+    const { other } = this
+    if (other?.seconds > 3 && now - other.last < recent && partner < 0.15 && seconds > 1.5 && loudness < other.loudness * 0.4) return 'fremd'
+    return 'partner'
+  }
+
+  /** Merkt sich, wie die Stimmen in diesem Gespräch klingen. Ganz kurze Sätze taugen dafür nicht. */
+  learn(who, print, alike, seconds, loudness, now = performance.now()) {
+    if (who === 'partner' && this.other) this.other.last = now
+    if (seconds < 1.2 || who === 'fremd' || (who === 'ich' && alike.me < 0.35)) return
+    const name = who === 'ich' ? 'near' : 'other', old = this[name]
+    // Eine ganz andere Stimme in der Sprache des Gegenübers ist ein neues Gegenüber.
+    const same = old && (who === 'ich' || alike.partner >= 0.25), weight = same ? Math.min(old.seconds, 12) : 0
+    const mixed = print.map((x, i) => x * seconds + (same ? old.print[i] * weight : 0)), norm = Math.hypot(...mixed)
+    this[name] = { print: mixed.map(x => x / norm), seconds: weight + seconds, last: now, loudness: same ? old.loudness * 0.7 + loudness * 0.3 : loudness }
   }
 }
