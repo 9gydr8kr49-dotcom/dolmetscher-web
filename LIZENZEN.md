@@ -1,6 +1,8 @@
 # Verwendete Bausteine
 
-- Spracherkennung: [NVIDIA Canary 180M Flash](https://huggingface.co/nvidia/canary-180m-flash), CC BY 4.0, als ONNX (int8) aus dem Projekt [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), Dateien nur in Teile zerlegt.
+- Spracherkennung: [NVIDIA Canary 180M Flash](https://huggingface.co/nvidia/canary-180m-flash), CC BY 4.0, als ONNX (int8) aus dem Projekt [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), Decoder für mehr Tempo in zwei Teile getrennt, Gewichte unverändert.
+- Satzende: [Silero VAD](https://github.com/snakers4/silero-vad), MIT.
+- Stimmabdruck: CAM++ aus [WeSpeaker](https://github.com/wenet-e2e/wespeaker), Apache 2.0, trainiert mit VoxCeleb (CC BY 4.0).
 - Übersetzung: [Firefox Translations](https://github.com/mozilla/translations), Modelle Deutsch/Englisch, MPL 2.0, unverändert. Rechenkern: [bergamot-translator](https://github.com/browsermt/bergamot-translator), MPL 2.0, über das npm-Paket `@anylang/bergamot-wasm`.
 - Stimme: [Kyutai Pocket TTS](https://huggingface.co/kyutai/pocket-tts), CC BY 4.0, ONNX-Fassung von [KevinAHM](https://github.com/KevinAHM/pocket-tts-onnx-export) und sherpa-onnx, Dateien nur in Teile zerlegt. Nur mit eigener Stimme oder Einwilligung verwenden.
 - [onnxruntime-web](https://github.com/microsoft/onnxruntime), MIT, Copyright (c) Microsoft Corporation.

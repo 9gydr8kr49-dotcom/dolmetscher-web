@@ -18,11 +18,12 @@ const open = async name => ort.InferenceSession.create(await bytes(name, progres
 
 // --- Erkennung (NVIDIA Canary 180M Flash, CC BY 4.0) ---
 const layers = 6, width = 1024
-let encoder, decoder, tokens, mel
+let encoder, prepare, decoder, tokens, mel
 async function loadASR() {
   tokens = await json('asr-tokens.json')
   mel = new JsPreprocessor({ nMels: 128 })
   encoder = await open('asr-encoder.onnx')
+  prepare = await open('asr-prepare.onnx')
   decoder = await open('asr-decoder.onnx')
 }
 
@@ -35,13 +36,15 @@ async function recognize(sound, language) {
   for (let m = 0; m < 128; m++) for (let t = 0; t < length; t++) turned[t * 128 + m] = features[m * length + t]
   const begin = performance.now()
   const heard = await encoder.run({ x: new ort.Tensor('float32', turned, [1, length, 128]), x_len: new ort.Tensor('int64', BigInt64Array.of(BigInt(length)), [1]) })
+  // Was nur vom Gehörten abhängt, einmal rechnen statt für jedes Wortstück.
+  const known = await prepare.run({ enc_states: heard.enc_states, enc_mask: heard.enc_mask })
   const encoded = performance.now() - begin
   const id = name => tokens.indexOf(`<|${name}|>`)
   const prompt = ['startofcontext', 'startoftranscript', 'emo:undefined', language, language, 'pnc', 'noitn', 'notimestamp', 'nodiarize'].map(id)
   let mems = Object.fromEntries(Array.from({ length: layers }, (_, i) => [`decoder_mems_list_${i}`, new ort.Tensor('float32', new Float32Array(0), [1, 0, width])]))
   let next, place = 0
   const step = async token => {
-    const result = await decoder.run({ decoder_input_ids: new ort.Tensor('int32', Int32Array.of(token, place++), [1, 2]), ...mems, enc_states: heard.enc_states, enc_mask: heard.enc_mask })
+    const result = await decoder.run({ decoder_input_ids: new ort.Tensor('int32', Int32Array.of(token, place++), [1, 2]), ...mems, ...known })
     mems = memory(result)
     const scores = result.logits.data
     next = 0
@@ -142,14 +145,12 @@ async function useVoice(embedding) {
   return {}
 }
 
-async function speak(text) {
+async function speak(text, id) {
   const begin = performance.now(), parts = []
   let first
   // Selten findet die Stimme das Satzende nicht. Dann endet sie nach der Länge des Textes.
-  const made = await speech.generate(text, 'ich', { maxFrames: 25 + 10 * text.split(/\s+/).length, firstChunkFrames: 2, deliveryFrames: 6, onChunk: sound => { first ??= Math.round(performance.now() - begin); parts.push(sound) } })
-  const sound = new Float32Array(parts.reduce((sum, p) => sum + p.length, 0))
-  parts.reduce((at, p) => (sound.set(p, at), at + p.length), 0)
-  return { sound, first, speed: made.rtfx }
+  const made = await speech.generate(text, 'ich', { maxFrames: 25 + 10 * text.split(/\s+/).length, firstChunkFrames: 2, deliveryFrames: 6, onChunk: sound => { first ??= Math.round(performance.now() - begin); parts.push(sound); postMessage({ sound, id, first: parts.length === 1 }) } })
+  return { first, speed: made.rtfx }
 }
 
 const work = { loadASR, loadMT, loadTTS, recognize, translate, encodeVoice, useVoice, speak, about: () => ({ threads: ort.env.wasm.numThreads, memory: memories.reduce((sum, m) => sum + m.buffer.byteLength, 0) >> 20 }) }

@@ -2,28 +2,44 @@
 <html lang="de">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Dolmetscher: Tempotest</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Dolmetscher</title>
 <style>
-:root{color-scheme:light dark}
+:root{color-scheme:light dark;--soft:color-mix(in srgb,CanvasText 8%,Canvas);--blue:#0a5fe0}
 *{box-sizing:border-box}
-body{margin:0 auto;max-width:560px;padding:24px 20px 60px;font:17px/1.5 -apple-system,system-ui,sans-serif}
-h1{font-size:28px;line-height:1.15;margin:0 0 8px}
-button{font:600 17px/1 inherit;font-family:inherit;min-height:52px;padding:0 20px;border:0;border-radius:14px;background:#0a66ff;color:#fff;width:100%;margin-top:12px}
-button.plain{background:color-mix(in srgb,CanvasText 12%,Canvas);color:CanvasText}
-button:disabled{opacity:.5}
-#text{font-size:24px;line-height:1.35;margin:12px 0}
-#status{font-weight:600;min-height:3em;margin:20px 0 0}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;background:color-mix(in srgb,CanvasText 8%,Canvas);padding:12px;border-radius:12px}
+html,body{height:100%}
+body{margin:0 auto;max-width:600px;display:flex;flex-direction:column;font:17px/1.45 -apple-system,system-ui,sans-serif;padding:env(safe-area-inset-top) 0 0}
+header{padding:20px 20px 12px}
+#status{font-size:28px;font-weight:700;line-height:1.2;margin:0}
+#detail{margin:6px 0 0;color:color-mix(in srgb,CanvasText 70%,Canvas);min-height:1.5em}
+#text{font-size:25px;line-height:1.4;margin:0 20px}
+#text:empty{display:none}
+#list{flex:1;overflow-y:auto;list-style:none;margin:0;padding:8px 20px 16px}
+#list li{margin:0 48px 12px 0;padding:10px 14px;border-radius:18px;background:var(--soft)}
+#list li.ich{margin:0 0 12px 48px;background:var(--blue);color:#fff}
+#list small{opacity:.8}
+#list p{margin:2px 0}
+#list p:last-child{font-weight:600}
+footer{padding:12px 20px calc(16px + env(safe-area-inset-bottom));background:Canvas;border-top:1px solid var(--soft)}
+button{font-family:inherit;color:inherit}
+#go{display:block;width:100%;min-height:60px;border:0;border-radius:18px;background:var(--blue);color:#fff;font-size:20px;font-weight:600}
+#go:disabled{background:var(--soft);color:CanvasText}
+.small{display:flex;justify-content:space-between;gap:16px;margin-top:8px}
+.small button{border:0;background:none;min-height:44px;padding:0;font-size:15px;color:light-dark(#0a5fe0,#7db0ff)}
+#log{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;margin:0}
 </style>
 </head>
 <body>
-<h1>Tempotest</h1>
-<p>Bitte im WLAN öffnen: Beim ersten Mal werden rund 460 MB geladen. Lass die Seite offen, bis „Fertig“ dasteht. Deine Aufnahme bleibt auf dem iPhone.</p>
-<button id="next" disabled>Test starten</button>
-<p id="status" role="status"></p>
+<header><h1 id="status" role="status">Dolmetscher</h1><p id="detail">Einen Moment …</p></header>
 <p id="text"></p>
-<div id="result" hidden><button id="copy">Ergebnis kopieren</button><pre id="log"></pre></div>
-<script type="module" src="test.js?6"></script>
+<ul id="list"></ul>
+<footer>
+<button id="go" disabled>Wird geöffnet …</button>
+<div class="small"><button id="copy">Protokoll kopieren</button><button id="again" hidden>Stimme neu aufnehmen</button></div>
+<pre id="log"></pre>
+</footer>
+<script type="module" src="app.js?7"></script>
 </body>
 </html>

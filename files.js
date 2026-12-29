@@ -1,5 +1,5 @@
 // Lädt die Modelle in Teilen und legt sie auf dem Gerät ab. Beim nächsten Öffnen kommt nichts mehr aus dem Netz.
-const store = 'modelle-1'
+const store = 'modelle-2'
 let index
 
 async function part(path) {
@@ -26,3 +26,15 @@ export async function bytes(name, progress) {
 }
 
 export const json = async name => JSON.parse(new TextDecoder().decode(await bytes(name)))
+
+/** Alles Persönliche (Stimme) bleibt in diesem Speicher auf dem Gerät. */
+const own = 'ich-1'
+export async function keep(name, data) { await (await caches.open(own)).put(`/${name}`, new Response(data)) }
+export async function kept(name) { return (await (await caches.open(own)).match(`/${name}`))?.arrayBuffer() }
+export const forget = () => caches.delete(own)
+export async function loaded() {
+  const cache = await caches.open(store), first = await cache.match('models/index.json')
+  if (!first) return false
+  const have = new Set((await cache.keys()).map(r => r.url.split('/').pop()))
+  return Object.values(await first.json()).every(entry => entry.parts.every(p => have.has(p)))
+}
