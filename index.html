@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dolmetscher: Tontest</title>
+<style>
+:root{color-scheme:light dark}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:560px;padding:24px 20px 60px;font:17px/1.5 -apple-system,system-ui,sans-serif}
+h1{font-size:28px;line-height:1.15;margin:0 0 8px}
+button{font:600 17px/1 inherit;font-family:inherit;min-height:52px;padding:0 20px;border:0;border-radius:14px;background:#0a66ff;color:#fff;width:100%;margin-top:12px}
+button.plain{background:color-mix(in srgb,CanvasText 12%,Canvas);color:CanvasText}
+button:disabled{opacity:.5}
+#status{font-weight:600;min-height:3em;margin:20px 0 0}
+#ask{display:none}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;background:color-mix(in srgb,CanvasText 8%,Canvas);padding:12px;border-radius:12px}
+</style>
+</head>
+<body>
+<h1>Kann dein iPhone getrennt sprechen?</h1>
+<p>Setz die AirPods ein und leg das iPhone vor dich, Lautstärke etwa auf die Hälfte. Der Test spielt mehrmals denselben Ton und hört über das iPhone-Mikrofon mit, ob er aus dem Lautsprecher kommt. Es wird nichts aufgenommen oder verschickt.</p>
+<button id="start">Test starten</button>
+<p id="status" role="status"></p>
+<div id="ask"><button id="yes">Ja, in den AirPods</button><button id="no" class="plain">Nein, nicht in den AirPods</button></div>
+<div id="result" hidden><button id="copy">Ergebnis kopieren</button><pre id="log"></pre></div>
+<script src="tontest.js"></script>
+</body>
+</html>
