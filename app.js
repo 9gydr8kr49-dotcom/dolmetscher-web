@@ -5,7 +5,7 @@ import { keep, kept, forget, loaded } from './files.js'
 
 const $ = id => document.getElementById(id)
 const wait = seconds => new Promise(done => setTimeout(done, seconds * 1000))
-const version = 'Prototyp 1'
+const version = 'Prototyp 2'
 const say = (text, detail = '') => { $('status').textContent = text; $('detail').textContent = detail }
 
 // --- Protokoll, übersteht auch einen Absturz ---
@@ -24,14 +24,18 @@ function button(text, action) {
 function fail(error) {
   log(`Fehler: ${error.name ?? ''} ${error.message ?? error}`)
   say('Das hat nicht geklappt.', error.name === 'NotAllowedError' ? 'Bitte erlaube das Mikrofon und versuch es noch einmal.' : String(error.message ?? error))
+  // Sichtbar machen, falls das Kopieren nicht geht.
+  $('log').textContent = lines.slice(-12).join('\n')
   stop()
+  // Safari gibt den Speicher sonst erst spät frei, dann scheitert auch der nächste Versuch.
+  engine?.end(); ears?.terminate()
   button('Noch einmal', () => location.reload())
 }
 
 // --- Hintergrund ---
 let number = 0
-function background() {
-  const worker = new Worker('engine.js?7', { type: 'module' }), waiting = {}
+function background(limit) {
+  const worker = new Worker(`engine.js?8&mb=${limit}`, { type: 'module' }), waiting = {}
   worker.onmessage = ({ data }) => {
     if (data.progress) { call.progress?.(data); return }
     if (data.sound) { call.sound?.(data); return }
@@ -49,7 +53,8 @@ let engine, ears, sound, people
 async function load() {
   button('Wird geladen …')
   navigator.storage?.persist?.()
-  engine = background()
+  log('Laden beginnt')
+  engine = background(1024)
   const steps = [['loadASR', 'Spracherkennung'], ['loadMT', 'Übersetzung'], ['loadTTS', 'Stimme']]
   for (const [i, [name, title]] of steps.entries()) {
     engine.progress = ({ done, size }) => say(`${title} wird geladen`, `Schritt ${i + 1} von 4, ${Math.round(done / size * 100)} %`)
@@ -57,13 +62,13 @@ async function load() {
     log(`${title} geladen: ${((await engine(name)).time / 1000).toFixed(1)} s`)
   }
   say('Gehör wird geladen', 'Schritt 4 von 4')
-  ears = new Worker('ears.js?7', { type: 'module' })
-  await new Promise((done, fail) => {
-    ears.onmessage = ({ data }) => data.event === 'bereit' ? done() : fail(new Error(data.text))
+  ears = new Worker('ears.js?8&mb=256', { type: 'module' })
+  const hearing = await new Promise((done, fail) => {
+    ears.onmessage = ({ data }) => data.event === 'bereit' ? done(data.memory) : fail(new Error(data.text))
     ears.onerror = event => fail(new Error(event.message || 'Gehör gestoppt'))
   })
   const { threads, memory } = await engine('about')
-  log(`${version}, ${navigator.userAgent.match(/Version\/[\d.]+/)?.[0] ?? 'anderer Browser'}, Kerne ${threads}, Speicher ${memory} MB`)
+  log(`${version}, ${navigator.userAgent.match(/Version\/[\d.]+/)?.[0] ?? 'anderer Browser'}, Kerne ${threads}, Speicher ${memory.join('+')} MB, Gehör ${hearing.join('+')} MB`)
   const [print, voice] = await Promise.all([kept('abdruck'), kept('stimme')])
   if (print && voice) { await ready(print, voice); return }
   say('Jetzt noch deine Stimme.', 'Du liest zwei kurze Texte vor, einen auf Deutsch und einen auf Englisch. Beides bleibt auf dem iPhone.')
@@ -118,7 +123,8 @@ async function record() {
   }
   log(`Beide Proben ähneln sich zu ${prints[0].reduce((s, x, i) => s + x * prints[1][i], 0).toFixed(2)}`)
   const mixed = prints[0].map((x, i) => x + prints[1][i]), norm = Math.hypot(...mixed), print = mixed.map(x => x / norm)
-  const extra = background(), { data } = await extra('encodeVoice', takes[1])
+  const extra = background(512), { data } = await extra('encodeVoice', takes[1])
+  log(`Stimme vorbereitet, Speicher ${(await extra('about')).memory.join('+')} MB`)
   extra.end()
   await keep('abdruck', print.slice().buffer)
   await keep('stimme', data.slice().buffer)
@@ -143,7 +149,7 @@ async function talk() {
   sound.onsound = part => { if (running) ears.postMessage({ do: 'hear', sound: part }) }
   ears.postMessage({ do: 'deaf', on: false })
   listening()
-  button('Beenden', () => { log('Beendet'); stop(); say('Beendet.', 'Du kannst jederzeit weitermachen.'); $('again').hidden = false; button('Gespräch starten', talk) })
+  button('Beenden', () => { engine('about').then(({ memory }) => log(`Beendet, Speicher ${memory.join('+')} MB`)); stop(); say('Beendet.', 'Du kannst jederzeit weitermachen.'); $('again').hidden = false; button('Gespräch starten', talk) })
 }
 
 function stop() {
@@ -248,11 +254,14 @@ async function deliver(job) {
 // --- Start ---
 $('again').onclick = async () => { await forget(); $('again').hidden = true; say('Neue Aufnahme', 'Du liest zwei kurze Texte vor, einen auf Deutsch und einen auf Englisch.'); button('Stimme aufnehmen', record) }
 $('copy').onclick = async () => {
-  try { await navigator.clipboard.writeText(lines.join('\n')); $('copy').textContent = 'Kopiert' } catch { $('log').textContent = lines.join('\n'); getSelection().selectAllChildren($('log')) }
+  if (!lines.length) lines.push('Noch keine Einträge')
+  $('log').textContent = lines.join('\n')
+  try { await navigator.clipboard.writeText(lines.join('\n')); $('copy').textContent = 'Kopiert' } catch { getSelection().selectAllChildren($('log')) }
 }
 window.onunhandledrejection = event => log(`Fehler: ${event.reason?.message ?? event.reason}`)
 
 async function begin() {
+  log(`Geöffnet, ${version}`)
   if ('serviceWorker' in navigator) {
     await navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).catch(() => {})
     // Mehrere Kerne gibt es erst, wenn sw.js die Seite ausliefert, also einmal neu laden.

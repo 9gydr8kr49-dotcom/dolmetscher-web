@@ -28,7 +28,7 @@ button{font-family:inherit;color:inherit}
 #go:disabled{background:var(--soft);color:CanvasText}
 .small{display:flex;justify-content:space-between;gap:16px;margin-top:8px}
 .small button{border:0;background:none;min-height:44px;padding:0;font-size:15px;color:light-dark(#0a5fe0,#7db0ff)}
-#log{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;margin:0}
+#log{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;margin:0;max-height:25vh;overflow-y:auto;-webkit-user-select:text;user-select:text}
 </style>
 </head>
 <body>
@@ -40,6 +40,6 @@ button{font-family:inherit;color:inherit}
 <div class="small"><button id="copy">Protokoll kopieren</button><button id="again" hidden>Stimme neu aufnehmen</button></div>
 <pre id="log"></pre>
 </footer>
-<script type="module" src="app.js?7"></script>
+<script type="module" src="app.js?8"></script>
 </body>
 </html>

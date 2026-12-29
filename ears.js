@@ -1,5 +1,6 @@
 // Hört laufend zu: Wo beginnt und endet ein Satz, und wer spricht? Eigener Hintergrund, damit das Rechnen am Satz
 // davor das Zuhören nie aufhält.
+import { memories } from './memory.js'
 import * as ort from './vendor/ort.wasm.min.mjs'
 import { fbank } from './fbank.js'
 import { bytes } from './files.js'
@@ -71,4 +72,4 @@ const work = {
   imprint: async ({ sound, id }) => postMessage({ event: 'stimme', id, print: await imprint(sound) }),
 }
 onmessage = ({ data }) => { queue = queue.then(() => work[data.do](data)).catch(error => postMessage({ event: 'fehler', text: String(error.message ?? error) })) }
-loading.then(() => postMessage({ event: 'bereit' }), error => postMessage({ event: 'fehler', text: String(error.message ?? error) }))
+loading.then(() => postMessage({ event: 'bereit', memory: memories.map(m => m.buffer.byteLength >> 20) }), error => postMessage({ event: 'fehler', text: String(error.message ?? error) }))

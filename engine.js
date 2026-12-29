@@ -1,14 +1,11 @@
 // Spracherkennung, Übersetzung und Stimme im Hintergrund. Alles läuft auf dem Gerät.
+// Muss vor allem anderen stehen: begrenzt den Speicher.
+import { memories } from './memory.js'
 import * as ort from './vendor/ort.wasm.min.mjs'
 import { JsPreprocessor } from './vendor/mel.js'
 import { PocketTTSEngine, SentencePieceTokenizer } from './vendor/pocket-tts.js'
 import createBergamot from './vendor/bergamot-translator-worker.js'
 import { bytes, json } from './files.js'
-
-// Merkt sich die Speicher, damit der Test ihre Größe melden kann.
-const memories = [], Memory = WebAssembly.Memory
-WebAssembly.Memory = function (options) { const made = new Memory(options); memories.push(made); return made }
-WebAssembly.Memory.prototype = Memory.prototype
 
 ort.env.wasm.wasmPaths = new URL('./vendor/', import.meta.url).href
 ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1
@@ -81,7 +78,7 @@ quiet: true
 quiet-translation: true
 max-length-break: 128
 mini-batch-words: 1024
-workspace: 128
+workspace: 24
 max-length-factor: 2.0
 `, await aligned('bin', 256), await aligned('lex', 64), vocabulary, null)
   }
@@ -153,7 +150,7 @@ async function speak(text, id) {
   return { first, speed: made.rtfx }
 }
 
-const work = { loadASR, loadMT, loadTTS, recognize, translate, encodeVoice, useVoice, speak, about: () => ({ threads: ort.env.wasm.numThreads, memory: memories.reduce((sum, m) => sum + m.buffer.byteLength, 0) >> 20 }) }
+const work = { loadASR, loadMT, loadTTS, recognize, translate, encodeVoice, useVoice, speak, about: () => ({ threads: ort.env.wasm.numThreads, memory: memories.map(m => m.buffer.byteLength >> 20) }) }
 let queue = Promise.resolve()
 onmessage = ({ data: { id, name, args } }) => {
   queue = queue.then(async () => {
