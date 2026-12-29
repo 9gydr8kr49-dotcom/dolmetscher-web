@@ -1,294 +1,260 @@
-import { Sound, whisper } from './sound.js'
+import { Sound } from './sound.js'
 import { People } from './people.js'
-import { isOpen } from './open.js'
-import { keep, kept, forget, loaded } from './files.js'
+import { Talk } from './talk.js'
+import { $, show, level } from './screen.js'
+import { keep, kept, loaded } from './files.js'
+import { log, copyLog, lastLines } from './log.js'
+import { background } from './background.js'
 
-const $ = id => document.getElementById(id)
 const wait = seconds => new Promise(done => setTimeout(done, seconds * 1000))
-const version = 'Prototyp 3'
-const say = (text, detail = '') => { $('status').textContent = text; $('detail').textContent = detail }
+const version = 'Prototyp 4'
+let engine, whisper, ears, sound, talk, people, meter, computing = false
 
-// --- Protokoll, übersteht auch einen Absturz ---
-const lines = (localStorage.getItem('protokoll') ?? '').split('\n').filter(Boolean).slice(-150)
-function log(text) {
-  lines.push(`${new Date().toTimeString().slice(0, 8)} ${text}`)
-  localStorage.setItem('protokoll', lines.join('\n'))
-}
-
-// --- Ein Knopf für alles ---
-function button(text, action) {
-  $('go').textContent = text
-  $('go').disabled = !action
-  $('go').onclick = action && (() => Promise.resolve().then(action).catch(fail))
-}
+/** Führt eine Aufgabe aus und zeigt einen Fehler verständlich an, mit einem Knopf, der weiterhilft. */
+const act = action => () => Promise.resolve(action()).catch(fail)
 function fail(error) {
-  log(`Fehler: ${error.name ?? ''} ${error.message ?? error}`)
-  say('Das hat nicht geklappt.', error.name === 'NotAllowedError' ? 'Bitte erlaube das Mikrofon und versuch es noch einmal.' : String(error.message ?? error))
-  // Sichtbar machen, falls das Kopieren nicht geht.
-  $('bar').hidden = true
-  $('log').textContent = lines.slice(-12).join('\n')
-  stop()
+  if (error?.left) return
+  computing = false
+  log(`Fehler: ${error?.name ?? ''} ${error?.message ?? error}`)
+  quiet()
+  if (error?.refused) {
+    show({ title: 'Das Mikrofon ist nicht erlaubt', detail: 'Tippe in Safari links in der Adresszeile auf das Symbol und erlaube dort das Mikrofon. Dann versuch es noch einmal.', orb: 'warnung', main: ['Noch einmal versuchen', act(people ? start : testMicrophone)] })
+    return
+  }
   // Safari gibt den Speicher sonst erst spät frei, dann scheitert auch der nächste Versuch.
-  engine?.end(); ears?.terminate()
-  button('Noch einmal', () => location.reload())
+  engine?.end(); whisper?.end(); ears?.terminate()
+  $('log').textContent = lastLines(10)
+  show({ title: 'Das hat nicht geklappt', detail: 'Deine Daten sind noch da. Starte bitte neu. Passiert es wieder, schick mir das Protokoll unter „Hilfe“.', orb: 'warnung', main: ['Neu starten', () => location.reload()] })
 }
 
-// --- Hintergrund ---
-let number = 0
-function background(limit) {
-  const worker = new Worker(`engine.js?9&mb=${limit}`, { type: 'module' }), waiting = {}
-  worker.onmessage = ({ data }) => {
-    if (data.progress) { call.progress?.(data); return }
-    if (data.sound) { call.sound?.(data); return }
-    const { done, fail } = waiting[data.id]
-    delete waiting[data.id]
-    data.error ? fail(new Error(data.error)) : done({ ...data.result, time: data.time })
-  }
-  worker.onerror = event => { for (const id in waiting) waiting[id].fail(new Error(event.message || 'Hintergrund gestoppt')) }
-  const call = (name, ...args) => new Promise((done, fail) => { waiting[++number] = { done, fail }; worker.postMessage({ id: number, name, args }) })
-  call.end = () => worker.terminate()
-  return call
+/** Mikrofon und Ton freigeben. */
+function quiet() {
+  clearInterval(meter)
+  talk?.stop()
+  talk = null
+  sound?.close()
 }
 
-let engine, ears, sound, people
-async function load() {
-  button('Wird geladen …')
+async function open() {
+  quiet()
+  sound = new Sound()
+  const result = await sound.open()
+  log(`Mikrofon ${result.microphone}: ${result.tries}. Ohr: ${result.ear ?? 'keins'}, Lautsprecher: ${sound.speaker?.label ?? 'nicht wählbar'}`)
+  meter = setInterval(() => level(sound.loudness), 60)
+  sound.onsound = part => ears.postMessage({ do: 'hear', sound: part })
+  return result
+}
+
+// --- Schritt 1: Laden ---
+async function load(first) {
   navigator.storage?.persist?.()
+  navigator.wakeLock?.request('screen').catch(() => {})
   log('Laden beginnt')
-  engine = background(1024)
-  const steps = [['loadASR', 'Spracherkennung'], ['loadMT', 'Übersetzung'], ['loadTTS', 'Stimme']]
-  for (const [i, [name, title]] of steps.entries()) {
-    engine.progress = ({ done, size }) => say(`${title} wird geladen`, `Schritt ${i + 1} von 4, ${Math.round(done / size * 100)} %`)
-    say(`${title} wird geladen`, `Schritt ${i + 1} von 4`)
-    log(`${title} geladen: ${((await engine(name)).time / 1000).toFixed(1)} s`)
+  const parts = [[320, 'loadASR'], [75, 'loadMT'], [130, 'loadTTS'], [145, 'ohr'], [30, 'gehör']], all = parts.reduce((sum, [size]) => sum + size, 0)
+  let before = 0
+  const paint = share => show({ step: 0, title: first ? 'Wird heruntergeladen' : 'Einen Moment', detail: first ? 'Bleib im WLAN und lass diese Seite offen. Das passiert nur einmal.' : 'Der Dolmetscher wird vorbereitet.', progress: share })
+  paint(0)
+  engine = background('engine.js', 1024)
+  whisper = background('whisper.js', 512)
+  const weights = { 'asr-encoder.onnx': [0, 0.6], 'asr-prepare.onnx': [0.6, 0.05], 'asr-decoder.onnx': [0.65, 0.35], 'mt-de-en': [0, 0.5], 'mt-en-de': [0.5, 0.5], 'tts-text_conditioner.onnx': [0, 0.15], 'tts-flow_lm_main.onnx': [0.15, 0.6], 'tts-flow_lm_flow.onnx': [0.75, 0.1], 'tts-mimi_decoder.onnx': [0.85, 0.15], duration: [0, 0.03], text: [0.03, 0.25], vector: [0.28, 0.54], vocoder: [0.82, 0.18] }
+  let size = 0
+  engine.progress = whisper.progress = ({ progress, done, size: of }) => { const [from, part] = weights[progress] ?? [0, 0]; paint((before + size * (from + part * done / of)) / all) }
+  for (const [weight, name] of parts) {
+    size = weight
+    const begin = performance.now()
+    if (name === 'ohr') log(`Speicher Ohrstimme ${(await whisper('load')).memory.join('+')} MB`)
+    else if (name === 'gehör') {
+      ears = new Worker('ears.js?10&mb=256', { type: 'module' })
+      await new Promise((done, fail) => {
+        ears.onmessage = ({ data }) => data.event === 'bereit' ? done() : fail(new Error(data.text))
+        ears.onerror = event => fail(new Error(event.message || 'Gehör gestoppt'))
+      })
+    } else await engine(name)
+    log(`${name} geladen: ${((performance.now() - begin) / 1000).toFixed(1)} s`)
+    before += weight
+    paint(before / all)
   }
-  say('Gehör wird geladen', 'Schritt 4 von 4')
-  ears = new Worker('ears.js?9&mb=256', { type: 'module' })
-  const hearing = await new Promise((done, fail) => {
-    ears.onmessage = ({ data }) => data.event === 'bereit' ? done(data.memory) : fail(new Error(data.text))
-    ears.onerror = event => fail(new Error(event.message || 'Gehör gestoppt'))
-  })
   const { threads, memory } = await engine('about')
-  log(`${version}, ${navigator.userAgent.match(/Version\/[\d.]+/)?.[0] ?? 'anderer Browser'}, Kerne ${threads}, Speicher ${memory.join('+')} MB, Gehör ${hearing.join('+')} MB`)
+  log(`${version}, ${navigator.userAgent.match(/Version\/[\d.]+/)?.[0] ?? 'anderer Browser'}, Kerne ${threads}, Speicher ${memory.join('+')} MB`)
   const [print, voice] = await Promise.all([kept('abdruck'), kept('stimme')])
-  if (print && voice) { await ready(print, voice); return }
-  say('Jetzt noch deine Stimme.', 'Du liest zwei kurze Texte vor, einen auf Deutsch und einen auf Englisch. Beides bleibt auf dem iPhone.')
-  button('Stimme aufnehmen', record)
+  if (print && voice) { await useVoice(print, voice); return home() }
+  askMicrophone()
 }
 
-async function ready(print, voice) {
+async function useVoice(print, voice) {
   people = new People(new Float32Array(print))
   const data = new Float32Array(voice)
   await engine('useVoice', { data, shape: [1, data.length / 1024, 1024] })
-  await engine('speak', 'Hello.', 0)
-  say('Bereit.', 'Setz die AirPods ein, leg das iPhone zwischen euch und stell es laut.')
-  $('again').hidden = false
-  button('Gespräch starten', talk)
+  // Einmal zur Probe sprechen, dann ist der erste echte Satz schneller.
+  await engine('speak', 'Hello.', -1)
 }
 
-// --- Stimme aufnehmen ---
+// --- Schritt 2: Mikrofon ---
+const askMicrophone = () => show({ step: 1, title: 'Hört das iPhone dich?', detail: 'Setz deine AirPods ein und leg das iPhone vor dich. Safari fragt gleich nach dem Mikrofon.', main: ['Mikrofon testen', act(testMicrophone)] })
+
+async function testMicrophone() {
+  show({ step: 1, title: 'Mikrofon wird geöffnet', detail: 'Falls Safari fragt, tippe auf „Erlauben“.' })
+  const { silent } = await open()
+  if (silent) return microphoneDead()
+  show({ step: 1, title: 'Sag jetzt „Hallo“', detail: 'Der blaue Kreis wird größer, wenn das iPhone dich hört.', orb: 'hören' })
+  if (!await talking(1, 12)) {
+    show({ step: 1, title: 'Ich habe dich nicht gehört', detail: 'Sprich etwas lauter oder geh näher ans iPhone.', orb: 'warnung', main: ['Noch einmal', act(testMicrophone)] })
+    quiet()
+    return
+  }
+  show({ step: 1, title: 'Ich höre dich', orb: 'gut' })
+  await wait(1.2)
+  stay()
+  if (people) { quiet(); home() } else askVoice()
+}
+
+function microphoneDead() {
+  quiet()
+  show({ step: 1, title: 'Vom Mikrofon kommt kein Ton', detail: 'Du hast nichts falsch gemacht. Schließ andere Safari-Tabs und Apps, die das Mikrofon nutzen, und versuch es noch einmal.', orb: 'warnung', main: ['Noch einmal', act(testMicrophone)] })
+}
+
+/** Bricht ab, wenn die Seite inzwischen verlassen wurde. */
+function stay() { if (sound.closed) throw Object.assign(new Error('Verlassen'), { left: true }) }
+
+/** Wartet, bis so viele Sekunden gesprochen wurde. */
+function talking(seconds, limit) {
+  return heard((spoken, _, passed) => spoken >= seconds ? true : passed > limit ? false : undefined)
+}
+
+/** Ruft `judge(gesprochen, still, vergangen)` für jedes Stück auf, bis es etwas zurückgibt. */
+function heard(judge) {
+  ears.postMessage({ do: 'deaf', on: false })
+  ears.postMessage({ do: 'read', on: true })
+  const begin = performance.now(), mine = sound
+  let spoken = 0, still = 0
+  return new Promise((done, fail) => {
+    const end = result => { clearInterval(guard); ears.postMessage({ do: 'read', on: false }); result instanceof Error ? fail(result) : done(result) }
+    const look = () => {
+      if (mine.closed) return end(Object.assign(new Error('Verlassen'), { left: true }))
+      const result = judge(spoken, still, (performance.now() - begin) / 1000)
+      if (result !== undefined) end(result)
+    }
+    const guard = setInterval(look, 200)
+    ears.onmessage = ({ data }) => {
+      if (data.event !== 'block') return
+      if (data.talking) { spoken += 0.032; still = 0 } else still += 0.032
+      look()
+    }
+  })
+}
+
+// --- Schritt 3: Stimme ---
 const texts = [
-  ['Lies vor:', 'Guten Tag, ich bin heute zum ersten Mal hier. Können Sie mir bitte den Weg zum Bahnhof zeigen? Ich würde gern noch vor dem Abend ankommen.'],
-  ['Und jetzt auf Englisch:', 'Hello, it is nice to meet you. I am travelling through your country and I would like to see the old town. Which restaurant would you recommend?'],
+  ['Lies das auf Deutsch vor', 'Guten Tag, ich bin heute zum ersten Mal hier. Können Sie mir bitte den Weg zum Bahnhof zeigen? Ich würde gern noch vor dem Abend ankommen.'],
+  ['Jetzt auf Englisch', 'Hello, it is nice to meet you. I am travelling through your country and I would like to see the old town. Which restaurant would you recommend?'],
 ]
+const askVoice = () => show({ step: 2, title: 'Jetzt deine Stimme', detail: 'Du liest zwei kurze Texte vor. Danach spricht der Dolmetscher Englisch mit deiner Stimme. Die Aufnahme bleibt auf dem iPhone.', main: ['Los geht’s', act(record)], more: people && ['Abbrechen', () => { quiet(); home() }] })
+
 async function record() {
-  button('Aufnahme läuft …')
-  sound = new Sound()
-  const { microphone, silent, reopened } = await sound.open()
-  log(`Aufnahme: ${microphone}${silent ? ', liefert nichts' : ''}, neu geöffnet ${reopened}`)
-  const again = (title, detail) => {
-    sound.close()
-    $('text').textContent = ''; $('bar').hidden = true
-    say(title, detail)
-    button('Noch einmal aufnehmen', record)
+  if (!sound || sound.closed) {
+    show({ step: 2, title: 'Mikrofon wird geöffnet' })
+    if ((await open()).silent) return microphoneDead()
   }
-  if (silent) return again('Das Mikrofon ist stumm.', 'Vermutlich nutzt es noch eine andere App oder ein anderer Safari-Tab. Schließ sie bitte und versuch es noch einmal.')
   const takes = []
-  $('bar').hidden = false
-  for (const [title, text] of texts) {
-    say(title); $('text').textContent = text
-    await wait(0.6)
-    const parts = [], levels = []
-    let loud = 0
-    const end = sound.tap(24000, part => {
-      let sum = 0
-      for (const x of part) { sum += x * x; loud = Math.max(loud, Math.abs(x)) }
-      parts.push(part); levels.push(Math.sqrt(sum / part.length))
-      $('bar').value = Math.min(1, Math.max(0, 1 + Math.log10(levels.at(-1) * 20 + 1e-4) / 2))
-    })
-    for (let left = 10; left > 0; left--) { $('detail').textContent = `Noch ${left} Sekunden`; await wait(1) }
-    end()
-    // Nicht die Lautstärke zählt, sondern ob sich Sprache deutlich vom Raum abhebt.
-    levels.sort((a, b) => a - b)
-    const room = levels[Math.floor(levels.length * 0.1)], talk = levels[Math.floor(levels.length * 0.8)]
-    log(`Stimmprobe: ${(parts.length * 512 / 24000).toFixed(1)} s, Spitze ${loud.toFixed(4)}, Sprache ${talk?.toFixed(5)}, Raum ${room?.toFixed(5)}`)
-    if (!(talk > room * 2)) return again('Ich habe keine Stimme erkannt.', 'Lies bitte laut vor, solange die Sekunden laufen. Der Balken sollte sich dabei bewegen.')
-    const all = new Float32Array(parts.length * 512)
-    parts.forEach((p, i) => all.set(p, i * 512))
-    takes.push(all.map(x => x * 0.7 / loud))
+  for (const [i, [title, text]] of texts.entries()) {
+    for (;;) {
+      stay()
+      show({ step: 2, title, detail: `Text ${i + 1} von 2. Lies in Ruhe, ich merke selbst, wenn du fertig bist.`, text, orb: 'hören', progress: 0 })
+      const parts = []
+      let loud = 0
+      const end = sound.tap(24000, part => { parts.push(part); for (const x of part) loud = Math.max(loud, Math.abs(x)) })
+      const good = await heard((spoken, still, passed) => {
+        // Der Balken folgt der gesprochenen Zeit. Ganz voll wird er erst, wenn die Aufnahme wirklich fertig ist.
+        $('progress').value = Math.min(0.95, spoken / 7)
+        return spoken > 4 && still > 1.4 || spoken > 14 ? true : passed > (spoken > 0.5 ? 30 : 12) ? false : undefined
+      }).finally(end)
+      log(`Stimmprobe ${i + 1}: ${(parts.length * 512 / 24000).toFixed(1)} s, Spitze ${loud.toFixed(4)}, ${good ? 'gut' : 'zu wenig Sprache'}`)
+      if (good) { takes.push(trimmed(parts, loud)); break }
+      await new Promise(next => show({ step: 2, title: 'Das war zu kurz', detail: 'Lies bitte den ganzen Text laut vor.', orb: 'warnung', main: ['Noch einmal lesen', next] }))
+    }
+    show({ step: 2, title: i ? 'Fertig, danke' : 'Sehr gut', orb: 'gut', progress: 1 })
+    await wait(1)
+    stay()
   }
-  $('bar').hidden = true
-  sound.close()
-  $('text').textContent = ''
-  button('Einen Moment …')
-  say('Deine Stimme wird vorbereitet.', 'Das dauert beim ersten Mal etwas.')
+  // Ab hier wird nur noch gerechnet. Das Mikrofon bleibt für die Hörprobe offen.
+  computing = true
+  show({ step: 2, title: 'Deine Stimme entsteht', detail: 'Das dauert beim ersten Mal bis zu einer halben Minute.', progress: 0.1 })
   const prints = []
   for (const take of takes) {
     const low = Float32Array.from({ length: Math.floor(take.length / 1.5) }, (_, i) => { const at = i * 1.5, k = Math.floor(at); return take[k] + ((take[k + 1] ?? 0) - take[k]) * (at - k) })
     ears.postMessage({ do: 'imprint', sound: low, id: 0 })
-    prints.push(await new Promise((done, fail) => { ears.onmessage = ({ data }) => data.event === 'stimme' ? done(data.print) : fail(new Error(data.text)) }))
+    prints.push(await new Promise((done, fail) => { ears.onmessage = ({ data }) => data.event === 'stimme' ? done(data.print) : data.event === 'fehler' && fail(new Error(data.text)) }))
   }
   log(`Beide Proben ähneln sich zu ${prints[0].reduce((s, x, i) => s + x * prints[1][i], 0).toFixed(2)}`)
   const mixed = prints[0].map((x, i) => x + prints[1][i]), norm = Math.hypot(...mixed), print = mixed.map(x => x / norm)
-  const extra = background(512), { data } = await extra('encodeVoice', takes[1])
-  log(`Stimme vorbereitet, Speicher ${(await extra('about')).memory.join('+')} MB`)
-  extra.end()
+  $('progress').value = 0.3
+  const extra = background('engine.js', 512)
+  extra.progress = ({ done, size }) => { $('progress').value = 0.3 + 0.4 * done / size }
+  const { data } = await extra('encodeVoice', takes[1]).finally(() => extra.end())
+  $('progress').value = 0.85
   await keep('abdruck', print.slice().buffer)
   await keep('stimme', data.slice().buffer)
-  await ready(print.buffer, data.buffer)
+  await useVoice(print.buffer, data.buffer)
+  computing = false
+  if (sound.closed) home()
+  else await demo()
 }
 
-// --- Gespräch ---
-const jobs = new Map()
-let running = false, output = Promise.resolve(), handlers = {}
+/** Stille am Anfang weg, auf gleiche Lautstärke, höchstens zwölf Sekunden. */
+function trimmed(parts, loud) {
+  const all = new Float32Array(parts.length * 512)
+  parts.forEach((p, i) => all.set(p, i * 512))
+  let start = all.findIndex(x => Math.abs(x) > loud * 0.12)
+  start = Math.max(0, start - 4800)
+  return all.slice(start, start + 288000).map(x => x * 0.7 / loud)
+}
 
-async function talk() {
-  button('Einen Moment …')
-  sound = new Sound()
-  const { microphone, ear, silent, reopened } = await sound.open()
-  log(`Gespräch: Mikrofon ${microphone}${silent ? ' (liefert nichts)' : ''}, neu geöffnet ${reopened}, Ohr ${ear ?? 'keins gefunden'}`)
-  if (silent) { sound.close(); say('Das Mikrofon ist stumm.', 'Vermutlich nutzt es noch eine andere App oder ein anderer Safari-Tab. Schließ sie bitte und versuch es noch einmal.'); button('Noch einmal', talk); return }
+async function demo() {
+  show({ step: 2, title: 'So klingst du auf Englisch', detail: 'Der Ton kommt laut aus dem iPhone.', orb: 'laut' })
+  const before = sound.loudness, switched = await sound.route(sound.speaker)
+  let peak = 0
+  engine.sounds.set(-2, ({ sound: part }) => sound.play(part))
+  const watch = setInterval(() => { peak = Math.max(peak, sound.loudness) }, 30)
+  await engine('speak', 'Hello! This is my voice, and now I can speak English with you.', -2)
+  await sound.silence()
+  clearInterval(watch)
+  engine.sounds.delete(-2)
+  stay()
+  log(`Hörprobe: Umschalten ${switched} ms, Mikrofon ${(20 * Math.log10((peak + 1e-5) / (before + 1e-5))).toFixed(0)} dB lauter, ${sound.context.state}`)
+  show({ step: 2, title: 'Hast du dich gehört?', detail: 'Wenn es zu leise war, drück am iPhone auf „Lauter“ und hör es dir noch einmal an.', main: ['Ja, weiter', () => { quiet(); home() }], more: ['Noch einmal anhören', act(demo)] })
+}
+
+// --- Fertig eingerichtet ---
+const home = () => show({
+  title: 'Bereit', detail: 'Setz die AirPods ein und leg das iPhone zwischen euch. Du sprichst Deutsch, dein Gegenüber Englisch.', orb: 'gut',
+  main: ['Gespräch starten', act(start)],
+  more: ['Stimme neu aufnehmen', askVoice],
+})
+
+async function start() {
+  show({ title: 'Einen Moment', detail: 'Mikrofon und AirPods werden verbunden.' })
+  const { silent } = await open()
+  if (silent) return microphoneDead()
   await sound.route(sound.ear)
-  $('again').hidden = true
   $('list').replaceChildren()
-  running = true
-  output = Promise.resolve()
-  jobs.clear()
-  ears.onmessage = ({ data }) => (events[data.event] ?? (() => {}))(data)
-  sound.onsound = part => { if (running) ears.postMessage({ do: 'hear', sound: part }) }
-  ears.postMessage({ do: 'deaf', on: false })
-  listening()
-  button('Beenden', () => { engine('about').then(({ memory }) => log(`Beendet, Speicher ${memory.join('+')} MB`)); stop(); say('Beendet.', 'Du kannst jederzeit weitermachen.'); $('again').hidden = false; button('Gespräch starten', talk) })
+  talk = new Talk({ engine, whisper, ears, sound, people, leave: () => { quiet(); home() } })
 }
 
-function stop() {
-  running = false
-  sound?.close()
-}
-
-const listening = () => running && say('Ich höre zu.', sound.ear ? 'Sprecht einfach, ganz ohne Antippen.' : 'Keine AirPods gefunden, alles kommt aus dem iPhone.')
-const names = { ich: 'Du', partner: 'Gegenüber' }
-
-function show(job) {
-  const entry = document.createElement('li'), small = document.createElement('small'), first = document.createElement('p'), second = document.createElement('p')
-  entry.className = job.who
-  small.textContent = names[job.who]
-  first.textContent = job.text
-  second.textContent = job.translated
-  entry.append(small, first, second)
-  $('list').append(entry)
-  while ($('list').children.length > 40) $('list').firstChild.remove()
-  entry.scrollIntoView({ block: 'end', behavior: 'smooth' })
-}
-
-const events = {
-  spricht: () => running && say('Ich höre …'),
-  vielleicht: ({ id, sound }) => jobs.set(id, { id, sound, seconds: sound.length / 16000, begin: performance.now(), over: performance.now() - 260 }),
-  stimme({ id, print }) {
-    const job = jobs.get(id)
-    if (!job || job.result) return
-    Object.assign(job, people.decide(print, job.seconds))
-    if (job.who === 'ich') sound.arm()?.catch(() => {})
-    job.result = job.who === 'fremd' ? Promise.resolve() : understand(job)
-    job.result.catch(() => {})
-    handlers[id]?.()
-  },
-  weiter: ({ id }) => { const job = jobs.get(id); if (job) { job.stale = true; jobs.delete(id) } },
-  async fertig({ id }) {
-    const job = jobs.get(id)
-    listening()
-    if (!job) return
-    if (!job.result) await new Promise(done => { handlers[id] = done })
-    delete handlers[id]
-    jobs.delete(id)
-    job.closed = performance.now()
-    output = output.then(() => running && deliver(job)).catch(error => { log(`Fehler: ${error.name ?? ''} ${error.message ?? error}`); ears.postMessage({ do: 'deaf', on: false }) })
-  },
-  fehler: ({ text }) => log(`Gehör: ${text}`),
-}
-
-async function understand(job) {
-  const [from, to] = job.who === 'ich' ? ['de', 'en'] : ['en', 'de']
-  const heard = await engine('recognize', job.sound, from)
-  if (job.stale) return
-  job.text = heard.text
-  job.heard = heard.time
-  if (!/\p{L}/u.test(job.text)) return
-  if (isOpen(job.text, from)) ears.postMessage({ do: 'open', id: job.id })
-  const moved = await engine('translate', job.text, `${from}-${to}`)
-  job.translated = moved.text
-  job.moved = moved.time
-}
-
-async function deliver(job) {
-  await job.result
-  const who = `${job.who} (ich ${job.me.toFixed(2)}, Gegenüber ${job.partner.toFixed(2)}), ${job.seconds.toFixed(1)} s`
-  if (!job.translated) { log(`${who}: übergangen`); return }
-  show(job)
-  const facts = `${who}, Satzende ${Math.round(job.closed - job.over)}, Erkennung ${job.heard}, Übersetzung ${job.moved}`
-  if (job.who === 'partner' && sound.ear) {
-    const { started, error } = await whisper(job.translated, 'de')
-    log(`${facts}, Ohr ${error ?? `nach ${Math.round(performance.now() - job.over)} ms (Start ${started})`}, ${sound.context.state}`)
-    await sound.awake()
-    return
-  }
-  say('Übersetzung läuft …')
-  ears.postMessage({ do: 'deaf', on: true })
-  const before = sound.loudness
-  let first, peak = 0
-  const switching = sound.route(sound.speaker)
-  if (job.who === 'partner') {
-    await switching
-    const { error } = await whisper(job.translated, 'de')
-    while (speechSynthesis.speaking) await wait(0.05)
-    log(`${facts}, laut ${error ?? 'gespielt'}`)
-  } else {
-    let pending = []
-    engine.sound = ({ sound: part, id }) => { if (id === job.id) pending ? pending.push(part) : sound.play(part) }
-    const speaking = engine('speak', job.translated, job.id), switched = await switching
-    const flush = () => { if (pending.length) { first ??= performance.now(); pending.forEach(part => sound.play(part)); pending = null } }
-    while (pending) { flush(); if (pending) await wait(0.01) }
-    const watch = setInterval(() => { peak = Math.max(peak, sound.loudness) }, 30)
-    const { speed } = await speaking
-    await sound.silence()
-    clearInterval(watch)
-    log(`${facts}, Umschalten ${switched}, laut nach ${Math.round(first - job.over)} ms, ${speed.toFixed(1)}-fach, Mikrofon ${(20 * Math.log10((peak + 1e-5) / (before + 1e-5))).toFixed(0)} dB lauter, ${sound.context.state}`)
-  }
-  await wait(0.15)
-  await sound.route(sound.ear)
-  ears.postMessage({ do: 'deaf', on: false })
-  listening()
-}
-
-// --- Start ---
-$('again').onclick = async () => { await forget(); $('again').hidden = true; say('Neue Aufnahme', 'Du liest zwei kurze Texte vor, einen auf Deutsch und einen auf Englisch.'); button('Stimme aufnehmen', record) }
-$('copy').onclick = async () => {
-  if (!lines.length) lines.push('Noch keine Einträge')
-  $('log').textContent = lines.join('\n')
-  try { await navigator.clipboard.writeText(lines.join('\n')); $('copy').textContent = 'Kopiert' } catch { getSelection().selectAllChildren($('log')) }
-}
 // Wer die Seite verlässt oder eine andere App öffnet, bekommt das Mikrofon sofort zurück.
-const leave = () => {
+function leave() {
   if (!sound || sound.closed) return
-  const talking = running
-  stop()
+  const talked = !!talk
+  quiet()
   log('Seite verlassen, Mikrofon freigegeben')
-  if (talking) { say('Pausiert.', 'Das Mikrofon ist frei für andere Apps.'); $('again').hidden = false; button('Gespräch fortsetzen', talk) }
-  else location.reload()
+  if (talked) show({ title: 'Pausiert', detail: 'Das Mikrofon ist frei für andere Apps.', main: ['Weiter sprechen', act(start)], more: ['Beenden', home] })
+  else if (computing) return
+  else if (people) home()
+  else askMicrophone()
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden) leave() })
 addEventListener('pagehide', leave)
-window.onunhandledrejection = event => log(`Fehler: ${event.reason?.message ?? event.reason}`)
+addEventListener('unhandledrejection', event => { if (!event.reason?.left) log(`Fehler: ${event.reason?.message ?? event.reason}`) })
+$('copy').onclick = copyLog
 
 async function begin() {
   log(`Geöffnet, ${version}`)
@@ -298,8 +264,7 @@ async function begin() {
     if (!crossOriginIsolated && !sessionStorage.getItem('neu')) { sessionStorage.setItem('neu', '1'); location.reload(); return }
   }
   caches.delete('modelle-1')
-  if (await loaded()) return load()
-  say('Willkommen.', 'Beim ersten Mal werden rund 490 MB geladen. Bitte im WLAN bleiben und die Seite offen lassen.')
-  button('Laden', load)
+  if (await loaded()) return load(false)
+  show({ step: 0, title: 'Dein Dolmetscher', detail: 'Du sprichst Deutsch, dein Gegenüber hört dich auf Englisch. Lade ihn einmal herunter, danach geht er auch ohne Internet.', main: ['Herunterladen (620 MB)', act(() => load(true))] })
 }
 begin().catch(fail)

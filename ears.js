@@ -27,7 +27,7 @@ async function imprint(sound) {
 }
 
 const join = parts => { const all = new Float32Array(parts.length * block); parts.forEach((p, i) => all.set(p, i * block)); return all }
-let past = [], speech = null, deaf = false, number = 0
+let past = [], speech = null, deaf = false, reading = false, number = 0
 
 /** Das Mikrofon des iPhones ist ohne Aufbereitung sehr leise. Der Lauteste der letzten Sekunden gibt das Maß vor. */
 let top = 0.03
@@ -45,6 +45,7 @@ async function hear(sound) {
   const result = await vad.run({ x: new ort.Tensor('float32', louder(sound), [1, block]), h, c })
   h = result.new_h; c = result.new_c
   const talking = result.prob.data[0] > (speech ? 0.35 : 0.5)
+  if (reading) { postMessage({ event: 'block', talking }); return }
   if (!speech) {
     past.push(sound)
     if (seconds(past.length) > rules.lead) past.shift()
@@ -78,6 +79,8 @@ const work = {
   open: ({ id }) => { if (speech?.id === id) speech.open = true },
   // Solange das iPhone selbst laut spricht, nicht zuhören.
   deaf: ({ on }) => { deaf = on; if (on) { if (speech) postMessage({ event: 'weiter', id: speech.id }); speech = null; past = []; run = 0 } else fresh() },
+  // Beim Vorlesen nur melden, ob gerade gesprochen wird.
+  read: ({ on }) => { reading = on; speech = null; past = []; run = 0; fresh() },
   imprint: async ({ sound, id }) => postMessage({ event: 'stimme', id, print: await imprint(sound) }),
 }
 onmessage = ({ data }) => { queue = queue.then(() => work[data.do](data)).catch(error => postMessage({ event: 'fehler', text: String(error.message ?? error) })) }

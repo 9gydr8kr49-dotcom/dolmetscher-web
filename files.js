@@ -31,7 +31,6 @@ export const json = async name => JSON.parse(new TextDecoder().decode(await byte
 const own = 'ich-1'
 export async function keep(name, data) { await (await caches.open(own)).put(`/${name}`, new Response(data)) }
 export async function kept(name) { return (await (await caches.open(own)).match(`/${name}`))?.arrayBuffer() }
-export const forget = () => caches.delete(own)
 export async function loaded() {
   const cache = await caches.open(store), first = await cache.match('models/index.json')
   if (!first) return false

@@ -19,13 +19,13 @@ export class Sound {
   switcher = new Audio(clip(0.06))
   onsound = () => {}
   loudness = 0
+  nodes = new Set()
 
   /** Muss beim Antippen aufgerufen werden. */
   async open() {
     this.context = new AudioContext()
     this.context.resume()
     this.key.play().catch(() => {}); this.switcher.play().catch(() => {})
-    speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(' '), { volume: 0 }))
     navigator.wakeLock?.request('screen').then(lock => { this.lock = lock }, () => {})
     await this.microphone(true)
     const devices = await navigator.mediaDevices.enumerateDevices()
@@ -34,31 +34,42 @@ export class Sound {
     const raw = { ...(own && { deviceId: { exact: own.deviceId } }), echoCancellation: false, noiseSuppression: false, autoGainControl: false }
     await this.microphone(raw)
     await this.context.audioWorklet.addModule('listen.js')
-    if (this.closed) { this.close(); throw new Error('Beim Öffnen verlassen') }
+    if (this.closed) { this.close(); throw Object.assign(new Error('Beim Öffnen verlassen'), { left: true }) }
     this.listen()
-    // Liefert das Mikrofon gar nichts, hält es oft noch eine andere Seite oder App fest. Dann neu öffnen.
-    for (let i = 0; i < 2 && !await this.alive(); i++) {
-      this.reopened = i + 1
-      await this.microphone(i ? { echoCancellation: false } : raw)
+    // Kommt nichts an, der Reihe nach alles versuchen, was die Seite selbst tun kann.
+    this.tries = [await this.check()]
+    for (const [audio, fresh] of [[raw], [true], [raw, true]]) {
+      if (this.tries.at(-1) === 'gut' || this.closed) break
+      await this.microphone(audio)
+      if (fresh) {
+        this.context.close().catch(() => {})
+        this.nodes.clear()
+        this.context = new AudioContext()
+        await this.context.audioWorklet.addModule('listen.js')
+      }
+      await this.awake()
       this.listen()
+      this.tries.push(await this.check())
     }
     const outputs = devices.filter(d => d.kind === 'audiooutput')
     this.speaker = outputs.find(d => /lautsprecher|speaker/i.test(d.label))
     this.ear = outputs.find(d => d !== this.speaker && !/lautsprecher|speaker|empfänger|receiver|^(standard|default)/i.test(d.label))
     this.current = undefined
-    return { microphone: this.stream.getAudioTracks()[0].label, ear: this.ear?.label, silent: !await this.alive(), reopened: this.reopened ?? 0 }
+    return { microphone: this.stream.getAudioTracks()[0].label, ear: this.ear?.label, silent: this.tries.at(-1) !== 'gut', tries: this.tries.join(', ') }
   }
 
   async microphone(audio) {
     this.stream?.getTracks().forEach(track => track.stop())
-    this.stream = await navigator.mediaDevices.getUserMedia({ audio })
+    try { this.stream = await navigator.mediaDevices.getUserMedia({ audio }) } catch (error) { throw Object.assign(new Error(`Mikrofon: ${error.name} ${error.message}`), { refused: error.name === 'NotAllowedError' }) }
   }
 
   listen() {
     this.source?.disconnect()
     this.source = this.context.createMediaStreamSource(this.stream)
     this.loudness = 0
+    this.blocks = 0
     this.tap(16000, sound => {
+      this.blocks++
       let sum = 0
       for (const x of sound) sum += x * x
       this.loudness = Math.sqrt(sum / sound.length)
@@ -66,18 +77,22 @@ export class Sound {
     })
   }
 
-  /** Ein echtes Mikrofon rauscht immer ein wenig. Genau null heißt: Es kommt nichts an. */
-  async alive() {
-    for (let i = 0; i < 30; i++) { if (this.loudness > 0) return true; await wait(0.04) }
-    return false
+  /** Ein echtes Mikrofon rauscht immer ein wenig. Genau null heißt: Es kommt nichts an. Das Ergebnis steht im Protokoll. */
+  async check() {
+    for (let i = 0; i < 38; i++) { if (this.loudness > 0) return 'gut'; await wait(0.04) }
+    const track = this.stream.getAudioTracks()[0]
+    return `nichts (${this.context.state}, ${this.blocks} Blöcke, ${track.readyState}${track.muted ? ', stumm geschaltet' : ''}${this.broken ? ', Umrechner gestoppt' : ''})`
   }
 
   /** Hört zusätzlich mit einer anderen Abtastrate mit. Gibt eine Funktion zum Beenden zurück. */
   tap(rate, use) {
     const node = new AudioWorkletNode(this.context, 'listen', { numberOfOutputs: 0, processorOptions: { rate } })
     node.port.onmessage = ({ data }) => use(data)
+    node.onprocessorerror = () => { this.broken = true }
     this.source.connect(node)
-    return () => this.source.disconnect(node)
+    // Ohne Verweis räumt der Browser den Knoten irgendwann weg.
+    this.nodes.add(node)
+    return () => { this.nodes.delete(node); node.port.onmessage = null; try { this.source.disconnect(node) } catch {} }
   }
 
   /** Bereitet das Umschalten vor. Kostet 0,2 s und stört nicht, deshalb schon auf Verdacht. */
@@ -106,8 +121,9 @@ export class Sound {
   }
 
   play(sound, rate = 24000) {
+    if (this.closed) return
     const { context } = this, buffer = context.createBuffer(1, sound.length, rate)
-    buffer.copyToChannel(this.louder(sound), 0)
+    buffer.copyToChannel(this.louder(sound, rate), 0)
     const node = context.createBufferSource()
     node.buffer = buffer
     node.connect(context.destination)
@@ -116,49 +132,38 @@ export class Sound {
     this.until += buffer.duration
   }
 
+  /** Übliche Lautstärke je Stimme. Die beiden Stimmen haben verschiedene Abtastraten. */
+  usual = {}
+
   /** Bringt jede Stimme auf dieselbe hohe Lautstärke. Spitzen werden weich begrenzt statt abgeschnitten. */
-  louder(sound) {
-    for (let at = 0; at + 480 <= sound.length; at += 480) {
+  louder(sound, rate) {
+    const step = Math.round(rate / 50), usual = this.usual
+    for (let at = 0; at + step <= sound.length; at += step) {
       let sum = 0
-      for (let i = at; i < at + 480; i++) sum += sound[i] * sound[i]
-      const now = Math.sqrt(sum / 480)
+      for (let i = at; i < at + step; i++) sum += sound[i] * sound[i]
+      const now = Math.sqrt(sum / step)
       // Nur gesprochene Stellen zählen, Pausen nicht.
-      if (now > 0.02) this.usual = this.usual ? this.usual * 0.97 + now * 0.03 : now
+      if (now > 0.02) usual[rate] = usual[rate] ? usual[rate] * 0.97 + now * 0.03 : now
     }
-    const gain = Math.min(12, 0.4 / (this.usual ?? 0.1))
+    const gain = Math.min(12, 0.4 / (usual[rate] ?? 0.1))
     return sound.map(x => Math.tanh(x * gain) * 0.98)
   }
 
   /** Wartet, bis alles gespielt ist. */
   async silence() {
-    const limit = performance.now() + 20000
-    while (this.until > this.context.currentTime && performance.now() < limit) await wait(0.03)
+    const limit = performance.now() + 30000
+    while (!this.closed && this.until > this.context.currentTime && performance.now() < limit) await wait(0.03)
   }
 
   /** Gibt Mikrofon und Ton vollständig frei, sonst können andere Apps nicht aufnehmen. */
   close() {
     this.closed = true
-    speechSynthesis.cancel()
     this.stream?.getTracks().forEach(track => track.stop())
     this.source?.disconnect()
     if (this.context && this.context.state !== 'closed') this.context.close().catch(() => {})
     for (const audio of [this.key, this.switcher]) { audio.pause(); audio.removeAttribute('src'); audio.load() }
+    for (const node of this.nodes) node.port.onmessage = null
+    this.nodes.clear()
     this.lock?.release().catch(() => {})
   }
-}
-
-/** Spricht mit der Stimme des Geräts, für das eigene Ohr. */
-export function whisper(text, language) {
-  return new Promise(done => {
-    const spoken = new SpeechSynthesisUtterance(text), voices = speechSynthesis.getVoices().filter(v => v.lang.startsWith(language) && v.localService)
-    spoken.lang = { de: 'de-DE', en: 'en-US' }[language]
-    spoken.voice = voices.find(v => /premium|enhanced|erweitert/i.test(v.name)) ?? voices.find(v => /anna|petra|helena/i.test(v.name)) ?? voices[0] ?? null
-    spoken.rate = 1.1
-    const begin = performance.now()
-    let started = null
-    spoken.onstart = () => { started = Math.round(performance.now() - begin); done({ started }) }
-    spoken.onerror = event => done({ error: event.error })
-    setTimeout(() => done({ error: 'kein Start' }), 4000)
-    speechSynthesis.speak(spoken)
-  })
 }

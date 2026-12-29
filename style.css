@@ -1,0 +1,61 @@
+:root{color-scheme:light dark;--soft:color-mix(in srgb,CanvasText 9%,Canvas);--quiet:color-mix(in srgb,CanvasText 68%,Canvas);--blue:#0a5fe0;--green:#1a8a4a;--amber:#b86200}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0 auto;max-width:560px;height:100dvh;display:flex;flex-direction:column;font:17px/1.45 -apple-system,system-ui,sans-serif;padding-top:env(safe-area-inset-top)}
+#steps{display:flex;gap:8px;list-style:none;margin:0;padding:16px 24px 0}
+#steps li{flex:1;border-top:4px solid var(--soft);padding-top:8px;font-size:14px;color:var(--quiet)}
+#steps .done{border-color:var(--green)}
+#steps .now{border-color:var(--blue);color:CanvasText;font-weight:600}
+main{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;align-items:center;text-align:center;padding:24px}
+main::before,main::after{content:"";margin:auto}
+h1{font-size:30px;line-height:1.15;letter-spacing:-.01em;margin:0;text-wrap:balance}
+#detail{margin:10px 0 0;color:var(--quiet);max-width:34ch;text-wrap:pretty}
+#detail:empty{display:none}
+#text{font-size:26px;line-height:1.35;font-weight:500;text-align:left;margin:24px 0 0;text-wrap:pretty}
+#text:empty{display:none}
+#progress{appearance:none;width:100%;height:10px;border:0;margin-top:28px;border-radius:5px;overflow:hidden;background:var(--soft)}
+#progress::-webkit-progress-bar{background:var(--soft)}
+#progress::-webkit-progress-value{background:var(--blue);transition:width .3s}
+#orb{--level:0;--tone:var(--blue);position:relative;width:132px;height:132px;margin-bottom:28px;flex:none;display:grid;place-items:center}
+#orb::before{content:"";position:absolute;inset:0;border-radius:50%;background:var(--tone);opacity:.22;transform:scale(calc(.55 + var(--level)*.45));transition:transform .09s linear}
+#orb span{width:72px;height:72px;border-radius:50%;background:var(--tone);display:grid;place-items:center;color:#fff;font-size:34px;font-weight:700}
+#orb.partner{--tone:var(--green)}
+#orb.gut{--tone:var(--green)}
+#orb.gut span::before{content:"✓"}
+#orb.warnung{--tone:var(--amber)}
+#orb.warnung span::before{content:"!"}
+#orb.laut{--tone:var(--amber)}
+#orb.laut span{animation:beat .9s ease-in-out infinite alternate}
+@keyframes beat{to{transform:scale(1.14)}}
+@media (prefers-reduced-motion:reduce){#orb.laut span{animation:none}}
+.talk main{flex:none;display:grid;grid-template-columns:auto 1fr;column-gap:16px;text-align:left;padding:16px 24px;align-items:center;align-content:center;overflow:visible;min-height:104px}
+.talk main::before,.talk main::after{display:none}
+.talk #orb{width:72px;height:72px;margin:0;grid-row:1/3}
+.talk #orb span{width:40px;height:40px}
+.talk h1{font-size:24px;align-self:end}
+.talk #detail{margin:2px 0 0;align-self:start}
+#list{flex:1;min-height:0;overflow-y:auto;list-style:none;margin:0;padding:8px 20px 16px}
+#list li{margin:0 44px 12px 0;padding:10px 14px;border-radius:18px;background:var(--soft)}
+#list .ich{margin:0 0 12px 44px;background:var(--blue);color:#fff}
+#list small{opacity:.85}
+#list p{margin:2px 0}
+#list p:last-child{font-weight:600}
+footer{padding:12px 24px calc(10px + env(safe-area-inset-bottom))}
+button{font:inherit;color:inherit;cursor:pointer}
+#main,#more{display:block;width:100%;min-height:58px;border:0;border-radius:18px;font-size:19px;font-weight:600}
+#main{background:var(--blue);color:#fff}
+#more{background:var(--soft);margin-top:10px}
+:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+details{margin-top:6px;font-size:15px;color:var(--quiet)}
+summary{min-height:44px;display:flex;align-items:center;justify-content:center;list-style:none;cursor:pointer}
+summary::-webkit-details-marker{display:none}
+#copy{border:0;background:none;min-height:44px;padding:0;text-decoration:underline}
+#log{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;margin:0;max-height:24vh;overflow-y:auto;-webkit-user-select:text;user-select:text}
+/* Beim Vorlesen zählt der Text, er muss ohne Scrollen auf das iPhone passen. */
+main:has(#text:not(:empty)){padding-block:12px}
+main:has(#text:not(:empty)) #orb{width:84px;height:84px;margin-bottom:10px}
+main:has(#text:not(:empty)) #orb span{width:46px;height:46px}
+main:has(#text:not(:empty)) h1{font-size:26px}
+main:has(#text:not(:empty)) #progress{margin-top:16px}
+main:has(#text:not(:empty)) #text{font-size:23px;margin-top:16px}
