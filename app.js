@@ -7,7 +7,7 @@ import { log, copyLog, lastLines } from './log.js'
 import { background } from './background.js'
 
 const wait = seconds => new Promise(done => setTimeout(done, seconds * 1000))
-const version = 'Prototyp 6'
+const version = 'Prototyp 7'
 let engine, whisper, ears, sound, talk, people, meter, computing = false
 
 /** Führt eine Aufgabe aus und zeigt einen Fehler verständlich an, mit einem Knopf, der weiterhilft. */
@@ -51,7 +51,7 @@ async function load(first) {
   navigator.storage?.persist?.()
   navigator.wakeLock?.request('screen').catch(() => {})
   log('Laden beginnt')
-  const parts = [[320, 'loadASR'], [75, 'loadMT'], [130, 'loadTTS'], [145, 'ohr'], [30, 'gehör']], all = parts.reduce((sum, [size]) => sum + size, 0)
+  const parts = [[320, 'loadASR'], [75, 'loadMT'], [130, 'loadTTS'], [145, 'ohr'], [39, 'gehör']], all = parts.reduce((sum, [size]) => sum + size, 0)
   let before = 0
   const paint = share => show({ step: 0, title: first ? 'Wird heruntergeladen' : 'Einen Moment', detail: first ? 'Bleib im WLAN und lass diese Seite offen. Das passiert nur einmal.' : 'Der Dolmetscher wird vorbereitet.', progress: share })
   paint(0)
@@ -65,7 +65,7 @@ async function load(first) {
     const begin = performance.now()
     if (name === 'ohr') log(`Speicher Ohrstimme ${(await whisper('load')).memory.join('+')} MB`)
     else if (name === 'gehör') {
-      ears = new Worker('ears.js?12&mb=256', { type: 'module' })
+      ears = new Worker('ears.js?13&mb=256', { type: 'module' })
       await new Promise((done, fail) => {
         ears.onmessage = ({ data }) => data.event === 'bereit' ? done() : fail(new Error(data.text))
         ears.onerror = event => fail(new Error(event.message || 'Gehör gestoppt'))

@@ -4,17 +4,20 @@ import { memories } from './memory.js'
 import * as ort from './vendor/ort.wasm.min.mjs'
 import { fbank } from './fbank.js'
 import { bytes } from './files.js'
+import { createSmartTurnFeatureExtractor } from './vendor/turn-features.js'
 
 ort.env.wasm.wasmPaths = new URL('./vendor/', import.meta.url).href
 ort.env.wasm.numThreads = 1
 const block = 512, rate = 16000, seconds = blocks => blocks * block / rate
-const rules = { lead: 0.35, pause: 0.26, end: 0.38, openEnd: 1.3, shortest: 0.35, longest: 14 }
+const rules = { lead: 0.35, pause: 0.26, end: 0.4, openEnd: 1.2, thinking: 1.6, unknown: 0.9, shortest: 0.35, longest: 14, patient: 8 }
 
-let vad, print, h, c
+const tone = createSmartTurnFeatureExtractor()
+let vad, print, turn, h, c
 const loading = (async () => {
   const open = async name => ort.InferenceSession.create(await bytes(name), { executionProviders: ['wasm'] })
   vad = await open('vad.onnx')
   print = await open('stimme.onnx')
+  turn = await open('satzende.onnx')
   fresh()
 })()
 function fresh() { h = new ort.Tensor('float32', new Float32Array(128), [2, 1, 64]); c = new ort.Tensor('float32', new Float32Array(128), [2, 1, 64]) }
@@ -57,17 +60,35 @@ async function hear(sound) {
   if (talking) {
     speech.voiced++
     speech.quiet = 0
+    speech.verdict = speech.over = undefined
     if (speech.asked) { speech.asked = false; postMessage({ event: 'weiter', id: speech.id }) }
   } else speech.quiet++
   const still = seconds(speech.quiet), long = seconds(speech.parts.length) > rules.longest
   if (!speech.asked && (still >= rules.pause || long)) {
     if (seconds(speech.voiced) < rules.shortest) { if (still > rules.end) drop(); return }
+    speech.over ??= long ? 1 : await complete(join(speech.parts))
+    // Mitten im Satz lohnt das Verstehen noch nicht, meist geht es gleich weiter.
+    if (still < needed(speech) - 0.5 && speech.over < 0.1) return
     speech.asked = true
     const all = join(speech.parts), current = speech
-    postMessage({ event: 'vielleicht', id: speech.id, sound: all })
+    postMessage({ event: 'vielleicht', id: speech.id, sound: all, tone: speech.over, still })
     postMessage({ event: 'stimme', id: current.id, print: await imprint(all) })
   }
-  if (speech?.asked && (still >= (speech.open ? rules.openEnd : rules.end) || long)) { postMessage({ event: 'fertig', id: speech.id }); drop() }
+  if (speech?.asked && (still >= needed(speech) || long)) { postMessage({ event: 'fertig', id: speech.id }); drop() }
+}
+/** Eine Atempause beendet noch keinen Satz. Tonfall (Smart Turn) und Text sagen, ob er vollständig ist. Ist schon viel
+ *  gesagt, reicht jede Pause, sonst wartet man zu lange auf die Übersetzung. */
+function needed({ over, verdict, parts }) {
+  const long = seconds(parts.length)
+  if (over >= 0.6 || long > rules.patient && over >= 0.1 || long > 11) return rules.end
+  if (over < 0.1) return rules.thinking
+  return over < 0.3 || verdict === 'offen' ? rules.openEnd : verdict === 'ganz' ? rules.end : rules.unknown
+}
+
+/** Wie wahrscheinlich ist der Satz am Tonfall zu Ende? Zählt die letzten acht Sekunden. */
+async function complete(sound) {
+  const features = tone.extract(sound.slice(-128000).map(x => x * 0.5 / top))
+  return (await turn.run({ [turn.inputNames[0]]: new ort.Tensor('float32', features, [1, 80, 800]) }))[turn.outputNames[0]].data[0]
 }
 let run = 0
 function drop() { past = speech ? speech.parts.slice(-10) : []; speech = null; run = 0 }
@@ -75,8 +96,8 @@ function drop() { past = speech ? speech.parts.slice(-10) : []; speech = null; r
 let queue = loading
 const work = {
   hear: ({ sound }) => hear(sound),
-  // Der Satz klingt unvollständig („und …“): länger auf die Fortsetzung warten.
-  open: ({ id }) => { if (speech?.id === id) speech.open = true },
+  // Nach dem Verstehen: Klingt der Satz vollständig oder geht er wohl weiter?
+  verdict: ({ id, verdict }) => { if (speech?.id === id && speech.asked) speech.verdict = verdict },
   // Solange das iPhone selbst laut spricht, nicht zuhören.
   deaf: ({ on }) => { deaf = on; if (on) { if (speech) postMessage({ event: 'weiter', id: speech.id }); speech = null; past = []; run = 0 } else fresh() },
   // Beim Vorlesen nur melden, ob gerade gesprochen wird.

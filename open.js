@@ -6,6 +6,7 @@ const words = {
 const sets = Object.fromEntries(Object.entries(words).map(([k, v]) => [k, new Set(v.split(' '))]))
 export function isOpen(text, language) {
   text = text.trim()
-  if (/(,|…|\.\.\.)$/.test(text)) return true
+  // Die Erkennung setzt nur dann ein Satzzeichen, wenn der Satz für sie zu Ende ist.
+  if (/\.\.\.$/.test(text) || !/[.!?]$/.test(text)) return true
   return sets[language].has(text.toLowerCase().match(/\p{L}+(?=\P{L}*$)/u)?.[0])
 }

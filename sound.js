@@ -143,6 +143,9 @@ export class Sound {
     this.until += buffer.duration
   }
 
+  /** So viele Sekunden sind noch nicht gesprochen. */
+  ahead() { return this.closed ? 0 : Math.max(0, (this.until ?? 0) - this.context.currentTime) }
+
   /** Übliche Lautstärke je Stimme. Die beiden Stimmen haben verschiedene Abtastraten. */
   usual = {}
 
@@ -159,8 +162,18 @@ export class Sound {
       // Nur gesprochene Stellen zählen, Pausen nicht.
       if (now > 0.015) usual[name] = usual[name] ? usual[name] * 0.97 + now * 0.03 : now
     }
-    const gain = Math.min(12, (loud ? 0.32 : 0.2) / (usual[name] ?? 0.1))
-    return sound.map(x => Math.tanh(x * gain) * 0.98)
+    const gain = Math.min(12, 0.2 / (usual[name] ?? 0.1))
+    if (!loud) return sound.map(x => Math.tanh(x * gain) * 0.98)
+    // Leise Laute anheben, laute halten: klingt aus dem iPhone viel lauter, ohne zu verzerren.
+    const release = Math.exp(-1 / (rate * 0.08))
+    let height = this.height ?? 0
+    const out = sound.map(x => {
+      x *= gain
+      height = Math.max(Math.abs(x), height * release)
+      return Math.tanh(x * 2.6 * Math.min(1, (0.18 / (height + 1e-6)) ** 0.55)) * 0.98
+    })
+    this.height = height
+    return out
   }
 
   /** Hochpass bei 220 Hz und 5 dB mehr um 2,8 kHz. Der Zustand läuft über die Stücke weiter, sonst knackt es. */

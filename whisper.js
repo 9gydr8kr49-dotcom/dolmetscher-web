@@ -9,7 +9,7 @@ ort.env.wasm.numThreads = self.crossOriginIsolated ? 4 : 1
 const progress = name => (done, size) => postMessage({ progress: name, done, size })
 const parts = {}
 let codes, ttl, dp
-const speaker = 5, steps = 5, speed = 1.15, rate = 44100, frame = 3072, depth = 144
+const speaker = 5, rate = 44100, frame = 3072, depth = 144
 
 async function load() {
   for (const name of ['duration', 'text', 'vector', 'vocoder']) parts[name] = await ort.InferenceSession.create(await bytes(`ohr-${name}.onnx`, progress(name)), { executionProviders: ['wasm'] })
@@ -22,7 +22,7 @@ async function load() {
   return { memory: memories.map(m => m.buffer.byteLength >> 20) }
 }
 
-async function sentence(text, language) {
+async function sentence(text, language, speed = 1.15, steps = 5) {
   if (language === 'de') text = text.replace(/(\d+),(\d\d) (Euro|€|Dollar|Pfund)/g, '$1 $3 $2').replace(/€/g, 'Euro')
   text = text.replace(/[–—‑]/g, '-').replace(/[“”„]/g, '"').replace(/[‘’´`]/g, "'").replace(/[_[\]|/#\\]/g, ' ').replace(/\s+([,.!?;:])/g, '$1').replace(/\s+/g, ' ').trim()
   if (!/[.!?;:,'")]$/.test(text)) text += '.'
@@ -51,11 +51,11 @@ function pieces(text) {
   return result.filter(p => /[\p{L}\d]/u.test(p))
 }
 
-async function speak(text, language, id) {
+async function speak(text, language, id, speed, steps) {
   const begin = performance.now()
   let first, seconds = 0
   for (const piece of pieces(text)) {
-    const sound = await sentence(piece, language)
+    const sound = await sentence(piece, language, speed, steps)
     first ??= Math.round(performance.now() - begin)
     seconds += sound.length / rate
     postMessage({ sound, id, rate })
