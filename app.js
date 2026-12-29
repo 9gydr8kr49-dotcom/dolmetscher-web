@@ -5,7 +5,7 @@ import { keep, kept, forget, loaded } from './files.js'
 
 const $ = id => document.getElementById(id)
 const wait = seconds => new Promise(done => setTimeout(done, seconds * 1000))
-const version = 'Prototyp 2'
+const version = 'Prototyp 3'
 const say = (text, detail = '') => { $('status').textContent = text; $('detail').textContent = detail }
 
 // --- Protokoll, übersteht auch einen Absturz ---
@@ -25,6 +25,7 @@ function fail(error) {
   log(`Fehler: ${error.name ?? ''} ${error.message ?? error}`)
   say('Das hat nicht geklappt.', error.name === 'NotAllowedError' ? 'Bitte erlaube das Mikrofon und versuch es noch einmal.' : String(error.message ?? error))
   // Sichtbar machen, falls das Kopieren nicht geht.
+  $('bar').hidden = true
   $('log').textContent = lines.slice(-12).join('\n')
   stop()
   // Safari gibt den Speicher sonst erst spät frei, dann scheitert auch der nächste Versuch.
@@ -35,7 +36,7 @@ function fail(error) {
 // --- Hintergrund ---
 let number = 0
 function background(limit) {
-  const worker = new Worker(`engine.js?8&mb=${limit}`, { type: 'module' }), waiting = {}
+  const worker = new Worker(`engine.js?9&mb=${limit}`, { type: 'module' }), waiting = {}
   worker.onmessage = ({ data }) => {
     if (data.progress) { call.progress?.(data); return }
     if (data.sound) { call.sound?.(data); return }
@@ -62,7 +63,7 @@ async function load() {
     log(`${title} geladen: ${((await engine(name)).time / 1000).toFixed(1)} s`)
   }
   say('Gehör wird geladen', 'Schritt 4 von 4')
-  ears = new Worker('ears.js?8&mb=256', { type: 'module' })
+  ears = new Worker('ears.js?9&mb=256', { type: 'module' })
   const hearing = await new Promise((done, fail) => {
     ears.onmessage = ({ data }) => data.event === 'bereit' ? done(data.memory) : fail(new Error(data.text))
     ears.onerror = event => fail(new Error(event.message || 'Gehör gestoppt'))
@@ -80,7 +81,7 @@ async function ready(print, voice) {
   const data = new Float32Array(voice)
   await engine('useVoice', { data, shape: [1, data.length / 1024, 1024] })
   await engine('speak', 'Hello.', 0)
-  say('Bereit.', 'Setz die AirPods ein und leg das iPhone zwischen euch.')
+  say('Bereit.', 'Setz die AirPods ein, leg das iPhone zwischen euch und stell es laut.')
   $('again').hidden = false
   button('Gespräch starten', talk)
 }
@@ -93,24 +94,40 @@ const texts = [
 async function record() {
   button('Aufnahme läuft …')
   sound = new Sound()
-  await sound.open()
+  const { microphone, silent, reopened } = await sound.open()
+  log(`Aufnahme: ${microphone}${silent ? ', liefert nichts' : ''}, neu geöffnet ${reopened}`)
+  const again = (title, detail) => {
+    sound.close()
+    $('text').textContent = ''; $('bar').hidden = true
+    say(title, detail)
+    button('Noch einmal aufnehmen', record)
+  }
+  if (silent) return again('Das Mikrofon ist stumm.', 'Vermutlich nutzt es noch eine andere App oder ein anderer Safari-Tab. Schließ sie bitte und versuch es noch einmal.')
   const takes = []
+  $('bar').hidden = false
   for (const [title, text] of texts) {
-    let parts, loud
-    do {
-      parts = []; loud = 0
-      say(title); $('text').textContent = text
-      await wait(0.6)
-      const end = sound.tap(24000, part => { parts.push(part); for (const x of part) loud = Math.max(loud, Math.abs(x)) })
-      for (let left = 10; left > 0; left--) { $('detail').textContent = `Noch ${left} Sekunden`; await wait(1) }
-      end()
-      if (loud < 0.008) { say('Ich habe dich kaum gehört.', 'Bitte sprich etwas näher am iPhone.'); $('text').textContent = ''; await wait(2.5) }
-    } while (loud < 0.008)
+    say(title); $('text').textContent = text
+    await wait(0.6)
+    const parts = [], levels = []
+    let loud = 0
+    const end = sound.tap(24000, part => {
+      let sum = 0
+      for (const x of part) { sum += x * x; loud = Math.max(loud, Math.abs(x)) }
+      parts.push(part); levels.push(Math.sqrt(sum / part.length))
+      $('bar').value = Math.min(1, Math.max(0, 1 + Math.log10(levels.at(-1) * 20 + 1e-4) / 2))
+    })
+    for (let left = 10; left > 0; left--) { $('detail').textContent = `Noch ${left} Sekunden`; await wait(1) }
+    end()
+    // Nicht die Lautstärke zählt, sondern ob sich Sprache deutlich vom Raum abhebt.
+    levels.sort((a, b) => a - b)
+    const room = levels[Math.floor(levels.length * 0.1)], talk = levels[Math.floor(levels.length * 0.8)]
+    log(`Stimmprobe: ${(parts.length * 512 / 24000).toFixed(1)} s, Spitze ${loud.toFixed(4)}, Sprache ${talk?.toFixed(5)}, Raum ${room?.toFixed(5)}`)
+    if (!(talk > room * 2)) return again('Ich habe keine Stimme erkannt.', 'Lies bitte laut vor, solange die Sekunden laufen. Der Balken sollte sich dabei bewegen.')
     const all = new Float32Array(parts.length * 512)
     parts.forEach((p, i) => all.set(p, i * 512))
     takes.push(all.map(x => x * 0.7 / loud))
-    log(`Stimmprobe: ${(all.length / 24000).toFixed(1)} s, lauteste Stelle ${loud.toFixed(3)}`)
   }
+  $('bar').hidden = true
   sound.close()
   $('text').textContent = ''
   button('Einen Moment …')
@@ -138,12 +155,14 @@ let running = false, output = Promise.resolve(), handlers = {}
 async function talk() {
   button('Einen Moment …')
   sound = new Sound()
-  const { microphone, ear } = await sound.open()
-  log(`Gespräch: Mikrofon ${microphone}, Ohr ${ear ?? 'keins gefunden'}`)
+  const { microphone, ear, silent, reopened } = await sound.open()
+  log(`Gespräch: Mikrofon ${microphone}${silent ? ' (liefert nichts)' : ''}, neu geöffnet ${reopened}, Ohr ${ear ?? 'keins gefunden'}`)
+  if (silent) { sound.close(); say('Das Mikrofon ist stumm.', 'Vermutlich nutzt es noch eine andere App oder ein anderer Safari-Tab. Schließ sie bitte und versuch es noch einmal.'); button('Noch einmal', talk); return }
   await sound.route(sound.ear)
   $('again').hidden = true
   $('list').replaceChildren()
   running = true
+  output = Promise.resolve()
   jobs.clear()
   ears.onmessage = ({ data }) => (events[data.event] ?? (() => {}))(data)
   sound.onsound = part => { if (running) ears.postMessage({ do: 'hear', sound: part }) }
@@ -258,6 +277,17 @@ $('copy').onclick = async () => {
   $('log').textContent = lines.join('\n')
   try { await navigator.clipboard.writeText(lines.join('\n')); $('copy').textContent = 'Kopiert' } catch { getSelection().selectAllChildren($('log')) }
 }
+// Wer die Seite verlässt oder eine andere App öffnet, bekommt das Mikrofon sofort zurück.
+const leave = () => {
+  if (!sound || sound.closed) return
+  const talking = running
+  stop()
+  log('Seite verlassen, Mikrofon freigegeben')
+  if (talking) { say('Pausiert.', 'Das Mikrofon ist frei für andere Apps.'); $('again').hidden = false; button('Gespräch fortsetzen', talk) }
+  else location.reload()
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) leave() })
+addEventListener('pagehide', leave)
 window.onunhandledrejection = event => log(`Fehler: ${event.reason?.message ?? event.reason}`)
 
 async function begin() {

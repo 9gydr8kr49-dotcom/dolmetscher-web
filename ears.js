@@ -29,11 +29,20 @@ async function imprint(sound) {
 const join = parts => { const all = new Float32Array(parts.length * block); parts.forEach((p, i) => all.set(p, i * block)); return all }
 let past = [], speech = null, deaf = false, number = 0
 
+/** Das Mikrofon des iPhones ist ohne Aufbereitung sehr leise. Der Lauteste der letzten Sekunden gibt das Maß vor. */
+let top = 0.03
+function louder(sound) {
+  let peak = 0
+  for (const x of sound) peak = Math.max(peak, Math.abs(x))
+  top = Math.max(0.01, peak, top * 0.997)
+  return sound.map(x => x * 0.5 / top)
+}
+
 /** Zustand eines Satzes: `quiet` zählt die Stille am Ende. Bei kurzer Stille wird schon gerechnet („vielleicht“),
  *  bei etwas längerer gilt der Satz als beendet. Spricht die Person weiter, verfällt das Vorgerechnete. */
 async function hear(sound) {
   if (deaf) return
-  const result = await vad.run({ x: new ort.Tensor('float32', sound, [1, block]), h, c })
+  const result = await vad.run({ x: new ort.Tensor('float32', louder(sound), [1, block]), h, c })
   h = result.new_h; c = result.new_c
   const talking = result.prob.data[0] > (speech ? 0.35 : 0.5)
   if (!speech) {

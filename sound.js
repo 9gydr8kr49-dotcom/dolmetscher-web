@@ -26,31 +26,50 @@ export class Sound {
     this.context.resume()
     this.key.play().catch(() => {}); this.switcher.play().catch(() => {})
     speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(' '), { volume: 0 }))
-    navigator.wakeLock?.request('screen').catch(() => {})
-    this.level = this.context.createDynamicsCompressor()
-    this.level.threshold.value = -20; this.level.ratio.value = 6; this.level.attack.value = 0.002
-    this.boost = this.context.createGain()
-    this.boost.gain.value = 2.2
-    this.boost.connect(this.level).connect(this.context.destination)
-
-    let stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    navigator.wakeLock?.request('screen').then(lock => { this.lock = lock }, () => {})
+    await this.microphone(true)
     const devices = await navigator.mediaDevices.enumerateDevices()
     const own = devices.find(d => d.kind === 'audioinput' && /iphone/i.test(d.label))
-    stream.getTracks().forEach(track => track.stop())
-    this.stream = stream = await navigator.mediaDevices.getUserMedia({ audio: { ...(own && { deviceId: { exact: own.deviceId } }), echoCancellation: false, noiseSuppression: false, autoGainControl: false } })
+    // Ohne die Aufbereitung von Safari, denn die schaltet um und macht leiser. Dafür ist das Signal schwach.
+    const raw = { ...(own && { deviceId: { exact: own.deviceId } }), echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+    await this.microphone(raw)
     await this.context.audioWorklet.addModule('listen.js')
-    this.source = this.context.createMediaStreamSource(stream)
+    if (this.closed) { this.close(); throw new Error('Beim Öffnen verlassen') }
+    this.listen()
+    // Liefert das Mikrofon gar nichts, hält es oft noch eine andere Seite oder App fest. Dann neu öffnen.
+    for (let i = 0; i < 2 && !await this.alive(); i++) {
+      this.reopened = i + 1
+      await this.microphone(i ? { echoCancellation: false } : raw)
+      this.listen()
+    }
+    const outputs = devices.filter(d => d.kind === 'audiooutput')
+    this.speaker = outputs.find(d => /lautsprecher|speaker/i.test(d.label))
+    this.ear = outputs.find(d => d !== this.speaker && !/lautsprecher|speaker|empfänger|receiver|^(standard|default)/i.test(d.label))
+    this.current = undefined
+    return { microphone: this.stream.getAudioTracks()[0].label, ear: this.ear?.label, silent: !await this.alive(), reopened: this.reopened ?? 0 }
+  }
+
+  async microphone(audio) {
+    this.stream?.getTracks().forEach(track => track.stop())
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio })
+  }
+
+  listen() {
+    this.source?.disconnect()
+    this.source = this.context.createMediaStreamSource(this.stream)
+    this.loudness = 0
     this.tap(16000, sound => {
       let sum = 0
       for (const x of sound) sum += x * x
       this.loudness = Math.sqrt(sum / sound.length)
       this.onsound(sound)
     })
-    const outputs = devices.filter(d => d.kind === 'audiooutput')
-    this.speaker = outputs.find(d => /lautsprecher|speaker/i.test(d.label))
-    this.ear = outputs.find(d => d !== this.speaker && !/lautsprecher|speaker|empfänger|receiver|^(standard|default)/i.test(d.label))
-    this.current = undefined
-    return { microphone: stream.getAudioTracks()[0].label, ear: this.ear?.label }
+  }
+
+  /** Ein echtes Mikrofon rauscht immer ein wenig. Genau null heißt: Es kommt nichts an. */
+  async alive() {
+    for (let i = 0; i < 30; i++) { if (this.loudness > 0) return true; await wait(0.04) }
+    return false
   }
 
   /** Hört zusätzlich mit einer anderen Abtastrate mit. Gibt eine Funktion zum Beenden zurück. */
@@ -88,13 +107,26 @@ export class Sound {
 
   play(sound, rate = 24000) {
     const { context } = this, buffer = context.createBuffer(1, sound.length, rate)
-    buffer.copyToChannel(sound, 0)
+    buffer.copyToChannel(this.louder(sound), 0)
     const node = context.createBufferSource()
     node.buffer = buffer
-    node.connect(this.boost)
+    node.connect(context.destination)
     this.until = Math.max(this.until ?? 0, context.currentTime + 0.03)
     node.start(this.until)
     this.until += buffer.duration
+  }
+
+  /** Bringt jede Stimme auf dieselbe hohe Lautstärke. Spitzen werden weich begrenzt statt abgeschnitten. */
+  louder(sound) {
+    for (let at = 0; at + 480 <= sound.length; at += 480) {
+      let sum = 0
+      for (let i = at; i < at + 480; i++) sum += sound[i] * sound[i]
+      const now = Math.sqrt(sum / 480)
+      // Nur gesprochene Stellen zählen, Pausen nicht.
+      if (now > 0.02) this.usual = this.usual ? this.usual * 0.97 + now * 0.03 : now
+    }
+    const gain = Math.min(12, 0.4 / (this.usual ?? 0.1))
+    return sound.map(x => Math.tanh(x * gain) * 0.98)
   }
 
   /** Wartet, bis alles gespielt ist. */
@@ -103,10 +135,15 @@ export class Sound {
     while (this.until > this.context.currentTime && performance.now() < limit) await wait(0.03)
   }
 
+  /** Gibt Mikrofon und Ton vollständig frei, sonst können andere Apps nicht aufnehmen. */
   close() {
+    this.closed = true
     speechSynthesis.cancel()
     this.stream?.getTracks().forEach(track => track.stop())
-    this.context?.close()
+    this.source?.disconnect()
+    if (this.context && this.context.state !== 'closed') this.context.close().catch(() => {})
+    for (const audio of [this.key, this.switcher]) { audio.pause(); audio.removeAttribute('src'); audio.load() }
+    this.lock?.release().catch(() => {})
   }
 }
 
