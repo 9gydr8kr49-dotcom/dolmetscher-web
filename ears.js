@@ -9,7 +9,7 @@ import { createSmartTurnFeatureExtractor } from './vendor/turn-features.js'
 ort.env.wasm.wasmPaths = new URL('./vendor/', import.meta.url).href
 ort.env.wasm.numThreads = 1
 const block = 512, rate = 16000, seconds = blocks => blocks * block / rate
-const rules = { lead: 0.35, pause: 0.16, every: 0.4, first: 1, mineEvery: 5, end: 0.35, mine: 0.5, theirs: 0.45, torn: 0.8, openEnd: 1.4, thinking: 1.7, unknown: 1.1, shortest: 0.3 }
+const rules = { lead: 0.35, pause: 0.16, twice: 0.6, every: 0.4, first: 1, mineEvery: 5, end: 0.35, mine: 0.6, torn: 1.4, unsure: 2, openEnd: 3.5, thinking: 2.5, unknown: 1.4, shortest: 0.3 }
 
 const tone = createSmartTurnFeatureExtractor()
 let vad, print, turn, h, c
@@ -59,13 +59,15 @@ async function hear(sound) {
   speech.parts.push(sound); speech.flags.push(talking)
   if (talking) {
     speech.voiced++
-    if (speech.quiet) speech.passed = false
+    if (speech.quiet) speech.passed = speech.twice = false
     speech.quiet = 0
     speech.verdict = speech.over = undefined; speech.late = false
   } else speech.quiet++
   const still = seconds(speech.quiet)
   if (seconds(speech.voiced) < rules.shortest) { if (still > rules.end) drop(); return }
   if (still >= rules.pause && !speech.passed) { speech.passed = true; await give(speech.parts.length - speech.quiet + 4) }
+  // Direkt am Wortende setzt die Erkennung oft ein Komma statt des Punkts. Mit mehr Stille dahinter hört sie es richtig.
+  else if (still >= rules.twice && !speech.twice && speech.verdict && speech.verdict !== 'ganz') { speech.twice = true; await give(speech.parts.length - speech.quiet + 4) }
   else if (talking && seconds(speech.parts.length) >= rules.first && seconds(speech.parts.length - speech.sent) >= (speech.who === 'ich' ? rules.mineEvery : rules.every)) await give()
   if (still >= rules.end) {
     // Mit etwas mehr Stille urteilt der Tonfall sicherer als in der ersten kleinen Pause.
@@ -86,9 +88,11 @@ async function give(pause) {
 function needed({ over, verdict, who }) {
   if (over < 0.1) return rules.thinking
   if (!verdict) return rules.unknown
-  if (verdict === 'ganz' && over >= 0.9 && who !== 'ich') return rules.end
-  if (verdict === 'ganz' && over >= 0.5) return who === 'ich' ? rules.mine : rules.theirs
-  return verdict === 'ganz' || over >= 0.6 ? rules.torn : rules.openEnd
+  // An echten Aufnahmen gemessen: Rednerpausen mitten im Satz kommen bis 0,91, wirkliche Satzenden meist auf 0,97.
+  if (verdict === 'ganz' && over >= 0.95 && who !== 'ich') return rules.end
+  if (verdict === 'ganz' && over >= 0.8 && who === 'ich') return rules.mine
+  if (verdict === 'ganz') return rules.torn
+  return over >= 0.95 || verdict === 'ohne Punkt' ? rules.unsure : rules.openEnd // Der Text klingt offen, die Stimme aber fertig: meist nur ein falsch gehörtes Komma.
 }
 
 /** Wie wahrscheinlich ist der Satz am Tonfall zu Ende? Zählt die letzten acht Sekunden. */

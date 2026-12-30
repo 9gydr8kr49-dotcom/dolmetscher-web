@@ -8,7 +8,7 @@ import { log, copyLog, lastLines } from './log.js'
 import { background } from './background.js'
 
 const wait = seconds => new Promise(done => setTimeout(done, seconds * 1000))
-const version = 'Prototyp 12'
+const version = 'Prototyp 13'
 const mine = `stimme-${partner.code}`
 let engine, whisper, ears, sound, talk, people, meter, computing = false
 
@@ -71,7 +71,7 @@ async function load(first) {
 
 /** Nur das Gehör. Mehr braucht es zum Einrichten nicht, das spart viel Speicher. */
 async function prepareEars() {
-  ears = new Worker('ears.js?18&mb=256', { type: 'module' })
+  ears = new Worker('ears.js?19&mb=256', { type: 'module' })
   await new Promise((done, fail) => {
     ears.onmessage = ({ data }) => data.event === 'bereit' ? done() : fail(new Error(data.text))
     ears.onerror = event => fail(new Error(event.message || 'Gehör gestoppt'))
@@ -229,6 +229,8 @@ async function create(take) {
   all.set(both[1], 1 + both[0].length)
   await keep(`${mine}-neu`, all.buffer)
   quiet()
+  // Safari Zeit geben, den Speicher zurückzunehmen.
+  await wait(1.5)
   location.reload()
 }
 
@@ -302,13 +304,17 @@ const home = () => show({
   more: ['Stimme neu aufnehmen', askVoice],
 })
 
-async function start() {
+async function start(alone = false) {
   show({ title: 'Einen Moment', detail: 'Mikrofon und AirPods werden verbunden.' })
   const { silent, foreign } = await open()
   if (silent) return microphoneDead()
   if (foreign) {
     quiet()
     return show({ title: 'Das iPhone hört gerade über die AirPods', detail: 'So versteht es dein Gegenüber schlecht. Nimm die AirPods kurz heraus, setz sie wieder ein und versuch es noch einmal.', orb: 'warnung', main: ['Noch einmal', act(start)] })
+  }
+  if (!sound.ear && !alone) {
+    quiet()
+    return show({ title: 'Keine AirPods verbunden', detail: 'Mit AirPods hörst du die Übersetzung, während dein Gegenüber spricht. Ohne sie spricht das iPhone laut, erst nach zwei Sekunden Stille. Währenddessen hört es nicht zu.', orb: 'warnung', main: ['Noch einmal suchen', act(start)], more: ['Ohne AirPods starten', act(() => start(true))] })
   }
   await sound.route(sound.ear)
   $('list').replaceChildren()

@@ -33,7 +33,7 @@ export class Talk {
   }
   route(who) { return who === 'ich' ? this.partner.mine : this.partner.theirs }
   say(title, detail, orb) { if (this.running) show({ title, detail, orb, list: true, main: ['Gespräch beenden', this.leave] }) }
-  listening() { this.say('Ich höre zu', this.sound.ear ? 'Sprecht einfach.' : 'Keine AirPods gefunden, alles kommt aus dem iPhone.', 'hören') }
+  listening() { this.say('Ich höre zu', this.sound.ear ? 'Sprecht einfach.' : 'Ohne AirPods übersetze ich nach zwei Sekunden Stille.', 'hören') }
 
   // --- Meldungen vom Gehör ---
   spricht({ id }) {
@@ -118,9 +118,8 @@ export class Talk {
     turn.base = base
     turn.heardAt = begin
     turn.stream.heard(heard.text, { length: piece.cut + piece.length - base, seconds, pause: piece.pause && piece.cut + piece.pause - base })
-    // Klingt schon die kleine Pause nach Satzende und passt der Text dazu, muss niemand länger warten.
-    if (turn.who === 'partner' && piece.pause && turn.tone?.length === piece.length && turn.tone.tone >= 0.9 && turn.stream.verdict === 'ganz') turn.stream.close(piece.cut + piece.pause - base)
-    if (turn.who === 'partner') this.foresee(turn.stream.guess)
+    // Nur in einer Pause oder wenn schon das nächste Wort da ist. Sonst rechnet die Stimme ständig für den Papierkorb.
+    if (turn.who === 'partner' && (piece.pause || turn.stream.maybe)) this.foresee(turn.stream.guess)
     this.ears.postMessage({ do: 'verdict', id: turn.id, verdict: turn.stream.verdict, who: turn.who, sure: turn.sure })
   }
   /** Mein Gegenüber höre ich sofort, Satz für Satz. Was ich sage, kommt erst, wenn ich fertig bin: Solange das iPhone
@@ -186,6 +185,18 @@ export class Talk {
     const mine = job.who === 'ich', loud = mine || !sound.ear
     // Beim Wechsel des Ausgangs muss erst alles gesprochen sein, sonst landet es am falschen Ort.
     if (loud) await sound.silence()
+    // Aus dem Lautsprecher darf nichts kommen, solange noch jemand redet: Das iPhone könnte so lange nicht zuhören.
+    // Meine eigene Übersetzung wartet höchstens acht Sekunden, sonst käme sie bei Stimmengewirr nie.
+    const patience = performance.now() + (mine ? 8000 : Infinity)
+    // Ohne AirPods zählt erst eine deutliche Stille: Zwischen zwei Sätzen eines Vortrags soll das iPhone nicht dazwischenreden.
+    const stillness = mine ? 0 : this.spoke ? 800 : 2000
+    let quiet = job.end ? job.over : performance.now()
+    if (this.spoke) quiet = Math.max(quiet, this.spoke)
+    while (loud && this.running && performance.now() < patience) {
+      if (this.busy || [...this.turns.values()].some(t => t.who !== 'fremd')) { quiet = performance.now(); this.spoke = 0 }
+      else if (performance.now() - quiet >= stillness) break
+      await wait(0.05)
+    }
     if (!this.running) return
     this.playing = true
     this.last = null
@@ -226,6 +237,7 @@ export class Talk {
       await sound.route(sound.ear)
       this.ears.postMessage({ do: 'deaf', on: false })
       this.playing = false
+      this.spoke = performance.now()
       return this.listening()
     }
     // Der nächste Satz darf schon angehängt werden. „Ich höre zu“ erscheint erst, wenn wirklich alles gesprochen ist.

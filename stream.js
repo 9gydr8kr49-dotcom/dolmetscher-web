@@ -1,12 +1,12 @@
 // Versteht laufend mit, während noch gesprochen wird. Ein Satz ist zu Ende, wenn der Text danach weitergeht, nicht erst
 // bei einer Sprechpause. Jeder Durchgang hört alles, was noch nicht übersetzt ist, und berichtigt so die Wörter davor.
-import { isOpen, isJoint } from './open.js'
+import { isOpen, isBare } from './open.js'
 
 const plain = word => word.toLowerCase().replace(/[^\p{L}\p{N}']/gu, '')
 const same = (a, b) => a.length === b.length && a.every((w, i) => plain(w) === plain(b[i]))
 const short = /^(mr|mrs|ms|dr|st|prof|vs|no|nr|z\.b|d\.h|bzw|ca|etc|u\.s|a\.m|p\.m)\.$/i
 const ends = word => /[.!?]["”“]?$/.test(word) && !/\.\.\.$/.test(word) && !short.test(word)
-const rules = { follow: 1, enough: 2, clause: 4, after: 3, limit: 11, keep: 7, idle: 10 }
+const rules = { enough: 3, limit: 28, keep: 7 }
 
 /** Nimmt vom Anfang weg, was schon übersetzt ist. Einzelne Wörter können sich beim erneuten Hören geändert haben. */
 export function rest(words, said) {
@@ -29,7 +29,8 @@ export function overlap(words, tail, least = 1) {
 
 /** Ein zusammenhängend Sprechender. `use(text)` bekommt fertige Sätze, `cut(blöcke)` kürzt den Ton im Gehör. */
 export class Stream {
-  said = []; tail = []; before = []; pauses = []; left = []
+  /** `kept`: Anfang des laufenden Satzes, dessen Ton schon weggelegt ist. Übersetzt wird er erst mit dem ganzen Satz. */
+  kept = []; said = []; tail = []; before = []; pauses = []; left = []
 
   constructor(language, use, cut) { Object.assign(this, { language, use, cut }) }
 
@@ -39,24 +40,41 @@ export class Stream {
     const words = this.left = rest(all, this.said)
     if (pause) this.pauses.push({ at: pause, words: all })
     this.passes = [...(this.passes ?? []), { at: length, count: all.length }].slice(-12)
-    // Erst wenn zwei Durchgänge dasselbe verstanden haben oder schon viel danach kam, gilt es. Sonst nur der Anfang.
-    const older = [this.before, ...this.pauses.filter(p => p.at < length).map(p => rest(p.words, this.said))]
-    const sure = end => words.length - end >= rules.enough || older.some(o => same(o.slice(0, end), words.slice(0, end)))
-    let end = 0
-    const offset = all.length - words.length, paused = end => this.pauses.some(p => p.at < length && p.words.length === offset + end && ends(p.words.at(-1)))
-    for (let i = 0; i < words.length - 1; i++) if (ends(words[i]) && (i < words.length - rules.follow || paused(i + 1)) && (i > 1 || /^["“„¿¡]?[\p{Lu}\p{N}]/u.test(words[i + 1])) && sure(i + 1)) end = i + 1
-    // Längere Sätze schon am Komma übersetzen: So beginnt die Übersetzung, während der Satz noch läuft. Der abgetrennte
-    // Teil und der Rest müssen lang genug sein, damit beide für sich verständlich bleiben.
-    if (!end) for (let i = rules.clause - 1; i < words.length - rules.after; i++) if ((/[,;:]$/.test(words[i]) && !words.slice(i - 2, i).some(w => /[,;:]$/.test(w)) || isJoint(words, i + 1, this.language)) && sure(i + 1)) { end = i + 1; break }
-    const still = this.before, last = this.passes.at(-2)
+    // Gesprochen wird nur ein ganzer Satz. Beim Mithören endet er erst, wenn der Text danach weitergeht und das auch der
+    // Durchgang davor so verstand, oder wenn schon mehrere Wörter folgen. Ein Komma oder eine Atempause genügt nie.
+    const old = this.before, again = end => old.length > end && ends(old[end - 1]) && same(old.slice(0, end), words.slice(0, end))
+    let end = 0, maybe = 0
+    for (let i = 0; i < words.length - 1; i++) if (ends(words[i]) && !isOpen(this.whole(words.slice(0, i + 1)), this.language) && (i > 1 || /^["“„¿¡]?[\p{Lu}\p{N}]/u.test(words[i + 1]))) {
+      if (words.length - i - 1 >= rules.enough || again(i + 1)) end = i + 1
+      else maybe ||= i + 1
+    }
+    this.maybe = end ? 0 : maybe
     this.before = words
-    // Es kam Ton dazu, aber kein neues Wort, und der Satz ist ganz: Dann ist er zu Ende, auch ohne das nächste Wort.
-    if (!end && !pause && words.length > 2 && last && length - last.at >= rules.idle && same(still, words) && this.verdict === 'ganz') return this.close(last.at)
-    if (!end) { if (seconds > rules.limit && (pause || seconds > rules.limit + 3)) this.flush(length); return }
+    if (!end) {
+      // So lange Sätze gibt es kaum. Mehr Ton auf einmal versteht das Modell nicht zuverlässig.
+      if (seconds > rules.limit || this.kept.length > 70) this.flush(length)
+      else if (seconds > rules.keep) this.settle(all, words, length)
+      return
+    }
     const done = all.length - words.length + end
-    this.use(words.slice(0, end).join(' '), this.place(done, length, all.length))
+    this.use(this.whole(words.slice(0, end)), this.place(done, length, all.length))
+    this.kept = []
     this.left = words.slice(end)
     this.shorten(all, done, length, seconds)
+  }
+
+  whole(words) { return [...this.kept, ...words].join(' ') }
+
+  /** Mitten in einem langen Satz den Ton bis zu einer Atempause weglegen, sonst dauert jeder Durchgang immer länger. */
+  settle(all, words, length) {
+    const gone = all.length - words.length
+    const pause = this.pauses.findLast(p => p.at < length - 40 && p.words.length >= gone + 4 && p.words.length < all.length && same(p.words, all.slice(0, p.words.length)))
+    if (!pause) return
+    const done = pause.words.length, part = words.slice(0, done - gone)
+    part.push(part.pop().replace(/[.!?]+$/, ''))
+    this.kept.push(...part)
+    this.left = words.slice(done - gone)
+    this.shorten(all, done, length, 0)
   }
 
   /** Wo im Ton endet das Wort Nummer `done`? Genau, falls dort eine Pause war, sonst aus den Durchgängen geschätzt. */
@@ -85,7 +103,8 @@ export class Stream {
   /** Satzende schon in einer kleinen Pause. */
   close(at) {
     if (!this.left.length) return
-    this.use(this.left.join(' '), at)
+    this.use(this.whole(this.left), at)
+    this.kept = []
     const tail = this.left.slice(-4)
     this.left = []
     this.flush(at)
@@ -94,11 +113,15 @@ export class Stream {
 
   /** Die Person ist fertig: Der Rest wird übersetzt, auch wenn er unvollständig klingt. */
   flush(length) {
-    if (this.left.length) this.use(this.left.join(' '))
+    if (this.left.length || this.kept.length) this.use(this.whole(this.left))
+    this.kept = []
     if (length) this.cut(length)
     Object.assign(this, { said: [], tail: [], before: [], pauses: [], left: [], passes: [] })
   }
   /** Der Satz, der wohl gerade zu Ende geht. Seine Übersetzung darf schon entstehen. */
-  get guess() { return this.verdict === 'ganz' ? this.left.join(' ') : '' }
-  get verdict() { return this.left.length && isOpen(this.left.join(' '), this.language) ? 'offen' : 'ganz' }
+  get guess() { return this.maybe ? this.whole(this.left.slice(0, this.maybe)) : this.verdict === 'ganz' ? this.whole(this.left) : '' }
+  get verdict() {
+    const text = this.whole(this.left)
+    return !this.left.length || !isOpen(text, this.language, true) ? 'ganz' : isBare(text, this.language) ? 'ohne Punkt' : 'offen'
+  }
 }
