@@ -3,18 +3,18 @@
 import { memories } from './memory.js'
 import * as ort from './vendor/ort.wasm.min.mjs'
 import { fbank } from './fbank.js'
-import { bytes } from './files.js'
+import { bytes, release } from './files.js'
 import { createSmartTurnFeatureExtractor } from './vendor/turn-features.js'
 
 ort.env.wasm.wasmPaths = new URL('./vendor/', import.meta.url).href
 ort.env.wasm.numThreads = 1
 const block = 512, rate = 16000, seconds = blocks => blocks * block / rate
-const rules = { lead: 0.35, pause: 0.16, every: 0.8, first: 1.2, mineEvery: 5, end: 0.35, mine: 0.5, theirs: 0.65, torn: 1.0, openEnd: 1.4, thinking: 1.7, unknown: 1.1, shortest: 0.3 }
+const rules = { lead: 0.35, pause: 0.16, every: 0.4, first: 1, mineEvery: 5, end: 0.35, mine: 0.5, theirs: 0.45, torn: 0.8, openEnd: 1.4, thinking: 1.7, unknown: 1.1, shortest: 0.3 }
 
 const tone = createSmartTurnFeatureExtractor()
 let vad, print, turn, h, c
 const loading = (async () => {
-  const open = async name => ort.InferenceSession.create(await bytes(name), { executionProviders: ['wasm'] })
+  const open = async name => { const data = await bytes(name), session = await ort.InferenceSession.create(data, { executionProviders: ['wasm'] }); release(data); return session }
   vad = await open('vad.onnx')
   print = await open('stimme.onnx')
   turn = await open('satzende.onnx')
@@ -87,7 +87,7 @@ function needed({ over, verdict, who }) {
   if (over < 0.1) return rules.thinking
   if (!verdict) return rules.unknown
   if (verdict === 'ganz' && over >= 0.9 && who !== 'ich') return rules.end
-  if (verdict === 'ganz' && over >= (who === 'ich' ? 0.5 : 0.8)) return who === 'ich' ? rules.mine : rules.theirs
+  if (verdict === 'ganz' && over >= 0.5) return who === 'ich' ? rules.mine : rules.theirs
   return verdict === 'ganz' || over >= 0.6 ? rules.torn : rules.openEnd
 }
 

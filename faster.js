@@ -44,7 +44,7 @@ export class Faster {
 
 /** Nimmt die Stille am Anfang und Ende weg und kürzt lange Pausen dazwischen. */
 export class Tight {
-  constructor(rate, longest = 0.22) { this.step = Math.round(rate * 0.02); this.most = Math.round(longest / 0.02); this.quiet = []; this.rest = new Float32Array(0); this.begun = false }
+  constructor(rate, longest = 0.14) { this.step = Math.round(rate * 0.02); this.most = Math.round(longest / 0.02); this.quiet = []; this.rest = new Float32Array(0); this.begun = false }
   push(sound, last) {
     const { step } = this, all = new Float32Array(this.rest.length + sound.length), out = []
     all.set(this.rest); all.set(sound, this.rest.length)

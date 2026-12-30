@@ -4,15 +4,19 @@ import { memories } from './memory.js'
 import * as ort from './vendor/ort.wasm.min.mjs'
 import { JsPreprocessor } from './vendor/mel.js'
 import { loadVoice } from './pocket.js'
-import createBergamot from './vendor/bergamot-translator-worker.js'
-import { bytes, json } from './files.js'
+import { loadTranslation } from './marian.js'
+import { bytes, json, release } from './files.js'
 import { denoise, tidy } from './clean.js'
 
 ort.env.wasm.wasmPaths = new URL('./vendor/', import.meta.url).href
 ort.env.wasm.numThreads = self.crossOriginIsolated ? Number(new URLSearchParams(location.search).get('kerne')) || 4 : 1
 const setup = { executionProviders: ['wasm'], graphOptimizationLevel: 'all' }
 const progress = name => (done, size) => postMessage({ progress: name, done, size })
-const open = async name => ort.InferenceSession.create(await bytes(name, progress(name)), setup)
+const open = async name => {
+  const data = await bytes(name, progress(name)), session = await ort.InferenceSession.create(data, setup)
+  release(data)
+  return session
+}
 
 // --- Erkennung (NVIDIA Canary 180M Flash, CC BY 4.0) ---
 const width = 1024
@@ -79,55 +83,25 @@ async function decode({ length, known }, language, ticket) {
 }
 
 // --- Übersetzung (Mozilla, MPL 2.0) ---
-let bergamot, service
-const pairs = {}
-async function loadMT() {
-  bergamot = await createBergamot({ wasmBinary: await (await fetch('vendor/bergamot-translator-worker.wasm')).arrayBuffer() })
-  service = new bergamot.BlockingService({ cacheSize: 0 })
-  for (const pair of ['de-en', 'en-de']) {
-    const aligned = async (end, by) => {
-      const data = await bytes(`mt-${pair}.${end}`, progress(`mt-${pair}`)), space = new bergamot.AlignedMemory(data.length, by)
-      space.getByteArrayView().set(new Int8Array(data.buffer))
-      return space
-    }
-    const vocabulary = new bergamot.AlignedMemoryList()
-    vocabulary.push_back(await aligned('spm', 64))
-    pairs[pair] = new bergamot.TranslationModel(`beam-size: 1
-normalize: 1.0
-word-penalty: 0
-cpu-threads: 0
-gemm-precision: int8shiftAlphaAll
-skip-cost: true
-alignment: soft
-quiet: true
-quiet-translation: true
-max-length-break: 128
-mini-batch-words: 1024
-workspace: 24
-max-length-factor: 2.0
-`, await aligned('bin', 256), await aligned('lex', 64), vocabulary, null)
-  }
+const turners = {}
+async function loadMT(wanted) { for (const pair of wanted) turners[pair] = await loadTranslation(ort, pair, progress(`mt-${pair}`)) }
+
+/** Eine oder mehrere Übersetzungen hintereinander, zum Beispiel „de-en“ und dann „en-es“. */
+async function translate(text, ...route) {
+  for (const pair of route) text = await turners[pair](text)
+  return { text }
 }
 
-function translate(text, pair) {
-  const input = new bergamot.VectorString(), options = new bergamot.VectorResponseOptions()
-  input.push_back(text)
-  options.push_back({ alignment: false, html: false, qualityScores: false })
-  const answer = service.translate(pairs[pair], input, options), result = answer.get(0).getTranslatedText()
-  input.delete(); options.delete(); answer.delete()
-  return { text: result }
-}
-
-// --- Eigene Stimme auf Englisch ---
+// --- Eigene Stimme in der Sprache des Gegenübers ---
 let speech
-async function loadTTS() { speech = await loadVoice(ort, 'en', progress) }
+async function loadTTS(language) { speech = await loadVoice(ort, language, progress) }
 
 let mimi
 /** Stimmprobe (Mono, 24 kHz) in einen Abdruck verwandeln. Braucht kurz viel Speicher, den WebAssembly nie zurückgibt.
  *  Deshalb läuft das in einem eigenen Hintergrund, der danach beendet wird. */
-async function encodeVoice(recorded, clean = true) {
+async function encodeVoice(recorded, clean, language) {
   const raw = tidy(recorded), { sound } = clean ? tidy(await denoise(recorded, ort)) : raw
-  mimi ??= await open('en-encoder.onnx')
+  mimi ??= await open(`${language}-encoder.onnx`)
   const frames = Math.floor(Math.min(sound.length, 240000) / 1920)
   if (frames < 25) throw new Error('Aufnahme zu kurz')
   const result = await mimi.run({ audio: new ort.Tensor('float32', sound.slice(0, frames * 1920), [1, 1, frames * 1920]) })

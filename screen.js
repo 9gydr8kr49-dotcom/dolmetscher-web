@@ -3,7 +3,7 @@ export const $ = id => document.getElementById(id)
 const steps = ['Laden', 'Mikrofon', 'Stimme']
 
 /** step: 0 bis 2 während der Einrichtung, sonst weglassen. orb: 'hören' | 'ich' | 'partner' | 'laut' | 'gut' | 'warnung' */
-export function show({ step, title, detail = '', text = '', orb = '', progress, main, more, list = false }) {
+export function show({ step, title, detail = '', text = '', orb = '', progress, main, more, list = false, choose = false }) {
   $('steps').hidden = step === undefined
   if (step !== undefined) {
     $('steps').replaceChildren(...steps.map((name, i) => {
@@ -23,6 +23,7 @@ export function show({ step, title, detail = '', text = '', orb = '', progress, 
   $('progress').hidden = progress === undefined
   if (progress !== undefined) $('progress').value = progress
   $('list').hidden = !list
+  $('choice').hidden = !choose
   button($('main'), main)
   button($('more'), more)
 }

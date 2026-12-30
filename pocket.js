@@ -1,6 +1,6 @@
 // Eine Sprache von Pocket TTS (Kyutai, CC BY 4.0). Jede Sprache hat eigene Dateien: `de-…`, `en-…`.
 import { PocketTTSEngine } from './vendor/pocket-tts.js'
-import { bytes } from './files.js'
+import { bytes, release } from './files.js'
 
 /** Sekunden, in denen wirklich etwas zu hören ist. */
 function voiced(parts) {
@@ -19,7 +19,9 @@ export async function loadVoice(ort, language, progress, options = {}) {
     readAsset: name => bytes(`${language}-${name}`),
     async loadModel({ stem, transform }) {
       const name = `${language}-${stem}.onnx`, data = await bytes(name, progress(name))
-      return ort.InferenceSession.create(transform ? transform(data) : data, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' })
+      const session = await ort.InferenceSession.create(transform ? transform(data) : data, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' })
+      release(data)
+      return session
     },
   }, { voiceCloning: false, ...options })
   let stopped = false
@@ -39,8 +41,18 @@ export async function loadVoice(ort, language, progress, options = {}) {
       const words = text.split(/\s+/).length, seed = engine.options.seed
       const make = give => engine.generate(text, 'ich', { maxFrames: 25 + 10 * words, firstChunkFrames: 2, deliveryFrames: 6, onChunk: give })
       const give = sound => { first ??= Math.round(performance.now() - begin); seconds += sound.length / 24000; onsound(sound) }
-      if (words > 4) await make(give)
-      else {
+      // Selten bricht die Stimme nach ein, zwei Silben ab. Dann mit anderem Startwert noch einmal, sonst fehlt der Satz.
+      const least = text.length * 0.03
+      if (words > 4) {
+        for (const other of [seed, seed + 3, seed + 10]) {
+          const before = seconds
+          engine.options.seed = other
+          stopped = false
+          await make(give)
+          if (stopped || seconds - before >= least) break
+        }
+        engine.options.seed = seed
+      } else {
         // Ganz kurze Sätze geraten manchmal fast stumm. Erst prüfen, dann abspielen, sonst mit anderem Startwert noch einmal.
         let best = [], most = -1
         for (const other of [seed, seed + 3, seed + 10, seed + 4]) {
@@ -50,7 +62,7 @@ export async function loadVoice(ort, language, progress, options = {}) {
           await make(sound => parts.push(sound.slice()))
           const loud = voiced(parts)
           if (loud > most) { best = parts; most = loud }
-          if (stopped || loud > 0.15) break
+          if (stopped || loud > Math.max(0.15, least * 0.6)) break
         }
         engine.options.seed = seed
         best.forEach(give)

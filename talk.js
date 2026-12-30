@@ -2,6 +2,7 @@
 import { Faster, Tight } from './faster.js'
 import { Stream } from './stream.js'
 import { show, bubble } from './screen.js'
+import { mother } from './languages.js'
 import { log } from './log.js'
 const wait = seconds => new Promise(done => setTimeout(done, seconds * 1000))
 
@@ -27,6 +28,7 @@ export class Talk {
     this.ears.postMessage({ do: 'deaf', on: true })
     this.engine('about').then(({ memory }) => log(`Gespräch beendet, Speicher ${memory.join('+')} MB`), () => {})
   }
+  route(who) { return who === 'ich' ? this.partner.mine : this.partner.theirs }
   say(title, detail, orb) { if (this.running) show({ title, detail, orb, list: true, main: ['Gespräch beenden', this.leave] }) }
   listening() { this.say('Ich höre zu', this.sound.ear ? 'Sprecht einfach.' : 'Keine AirPods gefunden, alles kommt aus dem iPhone.', 'hören') }
 
@@ -88,12 +90,12 @@ export class Talk {
     }
     let heard
     const loudness = Math.sqrt(sound.reduce((sum, x) => sum + x * x, 0) / sound.length)
-    if (turn.who) heard = await this.engine('recognize', sound, turn.who === 'ich' ? 'de' : 'en', piece.pause || !this.counter ? undefined : Atomics.load(this.counter, 0))
+    if (turn.who) heard = await this.engine('recognize', sound, this.route(turn.who)[0], piece.pause || !this.counter ? undefined : Atomics.load(this.counter, 0))
     else {
       if (!turn.alike) return
-      heard = await this.engine('recognizeEither', sound, ['de', 'en'])
+      heard = await this.engine('recognizeEither', sound, [mother, this.partner.code])
       turn.why = `Sprache ${heard.language}, Vorsprung ${heard.lead.toFixed(2)}`
-      const who = this.people.byLanguage(turn.alike, heard.language === 'de', seconds, loudness, heard.lead)
+      const who = this.people.byLanguage(turn.alike, heard.language === mother, seconds, loudness, heard.lead)
       // Kurzes ist noch unsicher. Erst am Ende oder nach zwei Sekunden festlegen.
       if (seconds < 2 && !piece.pause) return
       turn.who = who
@@ -103,10 +105,12 @@ export class Talk {
     }
     if (heard.stale) return
     if (piece.print) this.people.learn(turn.who, piece.print, turn.alike ?? this.people.compare(piece.print), seconds, loudness)
+    // Falls die Seite abstürzt, zeigt das Protokoll, wie weit sie kam.
+    if (!this.begun) { this.begun = true; log(`Erster Durchgang ${Math.round(performance.now() - begin)} ms, ${seconds.toFixed(1)} s Ton`) }
     turn.took = Math.max(turn.took ?? 0, performance.now() - begin)
     turn.passes = (turn.passes ?? 0) + 1
     if (!/\p{L}/u.test(heard.text)) return
-    const base = Math.max(piece.cut, turn.cut ?? 0), language = turn.who === 'ich' ? 'de' : 'en'
+    const base = Math.max(piece.cut, turn.cut ?? 0), language = this.route(turn.who)[0]
     turn.stream ??= new Stream(language, (text, at) => this.sentence(turn, text, at && turn.first + (turn.base + at - 14) * 32), at => { turn.cut = turn.base + at; this.ears.postMessage({ do: 'cut', id: turn.id, at: turn.cut }) })
     turn.base = base
     turn.heardAt = begin
@@ -141,7 +145,7 @@ export class Talk {
     job.voice.catch(error => { job.failed = error })
   }
   async prepare(job) {
-    const [from, to] = job.who === 'ich' ? ['de', 'en'] : ['en', 'de'], moved = await this.engine('translate', job.text, `${from}-${to}`)
+    const moved = await this.engine('translate', job.text, ...this.route(job.who).slice(1))
     job.translated = moved.text
     job.moved = moved.time
     const mine = job.who === 'ich', voice = mine ? this.engine : this.whisper
@@ -175,8 +179,10 @@ export class Talk {
     let stock = [], stored = 0
     const enough = loud ? 0.5 : Math.min(2, 0.2 + job.translated.length / 14 * Math.max(0, 1.15 - this.pace))
     const faster = loud ? null : new Faster(24000), tight = new Tight(24000)
+    // Lange Sätze gleich etwas zügiger, sonst wartet der nächste.
+    const long = job.translated.length > 38
     const out = (part, last) => {
-      const speed = !faster ? 1 : sound.ahead() > 4 ? 1.5 : sound.ahead() > 2 ? 1.4 : sound.ahead() > 0.8 ? 1.25 : 1.1
+      const speed = !faster ? 1 : sound.ahead() > 1.5 ? 1.6 : sound.ahead() > 0.7 ? 1.5 : sound.ahead() > 0.2 || long ? 1.4 : 1.2
       if (faster) part = faster.push(tight.push(part, last), speed, last)
       if (!part.length) return
       first ??= performance.now() + sound.ahead() * 1000
@@ -186,7 +192,7 @@ export class Talk {
       if (stock) { stock.push(part); stored += part.length / 24000; if (stored + sound.ahead() < enough) return; const all = stock; stock = null; return all.forEach(p => out(p)) }
       out(part)
     }
-    if (!loud && sound.ahead() > 0) sound.until += 0.12
+    if (!loud && sound.ahead() > 0) sound.until += 0.08
     job.parts.forEach(job.play)
     const watch = setInterval(() => { peak = Math.max(peak, sound.loudness) }, 30)
     const { speed } = await job.voice

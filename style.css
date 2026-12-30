@@ -56,3 +56,6 @@ main:has(#text:not(:empty)) #orb span{width:46px;height:46px}
 main:has(#text:not(:empty)) h1{font-size:26px}
 main:has(#text:not(:empty)) #progress{margin-top:16px}
 main:has(#text:not(:empty)) #text{font-size:23px;margin-top:16px}
+#choice { display: flex; align-items: center; justify-content: center; gap: .6em; flex-wrap: wrap; margin: 1.2em 0 0; }
+#choice[hidden] { display: none; }
+#choice select { font: inherit; font-weight: 600; min-height: 44px; padding: .4em 1em; border: 0; border-radius: 12px; background: #0a84ff; color: #fff; }
