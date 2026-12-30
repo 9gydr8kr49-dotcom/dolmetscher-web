@@ -54,18 +54,24 @@ export async function loadVoice(ort, language, progress, options = {}) {
         engine.options.seed = seed
       } else {
         // Ganz kurze Sätze geraten manchmal fast stumm. Erst prüfen, dann abspielen, sonst mit anderem Startwert noch einmal.
-        let best = [], most = -1
+        // Sobald sicher etwas zu hören ist, geht es ohne Warten hinaus.
+        let best = [], most = -1, sent = false
         for (const other of [seed, seed + 3, seed + 10, seed + 4]) {
           const parts = []
           engine.options.seed = other
           stopped = false
-          await make(sound => parts.push(sound.slice()))
+          await make(sound => {
+            if (sent) return give(sound)
+            parts.push(sound.slice())
+            if (voiced(parts) > Math.max(0.15, least * 0.35)) { sent = true; parts.forEach(give) }
+          })
+          if (sent) break
           const loud = voiced(parts)
           if (loud > most) { best = parts; most = loud }
-          if (stopped || loud > Math.max(0.15, least * 0.6)) break
+          if (stopped) break
         }
         engine.options.seed = seed
-        best.forEach(give)
+        if (!sent) best.forEach(give)
       }
       return { first, seconds, speed: seconds * 1000 / (performance.now() - begin) }
     },

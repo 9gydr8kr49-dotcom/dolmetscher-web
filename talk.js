@@ -1,15 +1,18 @@
 // Das Gespräch: Wer spricht was, und wohin geht die Übersetzung?
 import { Faster, Tight } from './faster.js'
+import { isSmall } from './open.js'
 import { Stream } from './stream.js'
 import { show, bubble } from './screen.js'
 import { mother } from './languages.js'
 import { log } from './log.js'
 const wait = seconds => new Promise(done => setTimeout(done, seconds * 1000))
 
+/** Nummern gelten für die ganze Seite: Verworfenes aus dem vorigen Gespräch darf im nächsten nichts stumm machen. */
+let number = 0
+
 export class Talk {
   turns = new Map()
   output = Promise.resolve()
-  count = 0
   running = true
   /** So viele Übersetzungen fürs Ohr entstehen gerade, und so schnell war die letzte (1 = Echtzeit). */
   making = 0
@@ -40,7 +43,7 @@ export class Talk {
   /** Nur das neueste Stück zählt. Es enthält alles davor, was noch nicht übersetzt ist. */
   stück(piece) {
     // Braucht die Stimme im Ohr gerade alle Rechenzeit, wartet das Mitverstehen bis zur nächsten Gelegenheit.
-    if (!piece.pause && this.making && this.sound.ahead() < 1) return
+    if (!piece.pause && this.making > (this.guess ? 1 : 0) && this.sound.ahead() < 1) return
     const turn = this.turns.get(piece.id)
     if (!turn) return
     turn.piece = piece
@@ -117,6 +120,7 @@ export class Talk {
     turn.stream.heard(heard.text, { length: piece.cut + piece.length - base, seconds, pause: piece.pause && piece.cut + piece.pause - base })
     // Klingt schon die kleine Pause nach Satzende und passt der Text dazu, muss niemand länger warten.
     if (turn.who === 'partner' && piece.pause && turn.tone?.length === piece.length && turn.tone.tone >= 0.9 && turn.stream.verdict === 'ganz') turn.stream.close(piece.cut + piece.pause - base)
+    if (turn.who === 'partner') this.foresee(turn.stream.guess)
     this.ears.postMessage({ do: 'verdict', id: turn.id, verdict: turn.stream.verdict, who: turn.who, sure: turn.sure })
   }
   /** Mein Gegenüber höre ich sofort, Satz für Satz. Was ich sage, kommt erst, wenn ich fertig bin: Solange das iPhone
@@ -126,8 +130,22 @@ export class Talk {
     else this.deliver(turn, text, over)
   }
 
+  /** Klingt der Satz fertig, entsteht seine Übersetzung schon auf Verdacht. Bestätigt er sich, ist sie sofort da. */
+  foresee(text) {
+    if (!text || this.guess?.text === text) return
+    this.forget()
+    this.guess = { key: ++number, who: 'partner', text }
+    this.start(this.guess)
+  }
+  forget() {
+    if (!this.guess) return
+    this.whisper('drop', this.guess.key).catch(() => {})
+    this.guess = null
+  }
   deliver(turn, text, over) {
-    const job = { key: ++this.count, who: turn.who, text, turn, over: over ?? turn.end?.at ?? turn.heardAt, closed: performance.now(), end: turn.end }
+    const same = this.guess?.text === text ? this.guess : null
+    if (turn.who === 'partner') { if (same) this.guess = null; else this.forget() }
+    const job = same ? Object.assign(same, { turn, over: over ?? turn.end?.at ?? turn.heardAt, closed: performance.now(), end: turn.end }) : { key: ++number, who: turn.who, text, turn, over: over ?? turn.end?.at ?? turn.heardAt, closed: performance.now(), end: turn.end }
     this.start(job)
     this.output = this.output.then(() => this.running && this.play(job)).catch(error => {
       log(`Fehler: ${error.name ?? ''} ${error.message ?? error}`)
@@ -153,13 +171,14 @@ export class Talk {
     if (!mine) this.making++
     try {
       const made = await voice('speak', job.translated, job.key)
-      if (!mine && job.translated.split(' ').length > 4) this.pace = made.speed
+      if (!mine && made.speed && job.translated.split(' ').length > 4) this.pace = made.speed
       return made
     } finally { voice.sounds.delete(job.key); if (!mine) this.making-- }
   }
 
   async play(job) {
     const { sound } = this, { turn } = job
+    if (job.who === 'partner' && sound.ahead() > 0.3 && isSmall(job.text)) { this.whisper('drop', job.key).catch(() => {}); while (!job.translated && !job.failed) await wait(0.01); job.skipped = true; return bubble(job) }
     // Der Text der Übersetzung ist nach wenigen Hundertsteln da, der Ton folgt.
     while (!job.translated && !job.failed) await wait(0.01)
     if (job.failed) throw job.failed
@@ -182,7 +201,7 @@ export class Talk {
     // Lange Sätze gleich etwas zügiger, sonst wartet der nächste.
     const long = job.translated.length > 38
     const out = (part, last) => {
-      const speed = !faster ? 1 : sound.ahead() > 1.5 ? 1.6 : sound.ahead() > 0.7 ? 1.5 : sound.ahead() > 0.2 || long ? 1.4 : 1.2
+      const speed = !faster ? 1 : sound.ahead() > 1.2 ? 1.7 : sound.ahead() > 0.6 ? 1.55 : sound.ahead() > 0.2 || long ? 1.4 : 1.2
       if (faster) part = faster.push(tight.push(part, last), speed, last)
       if (!part.length) return
       first ??= performance.now() + sound.ahead() * 1000

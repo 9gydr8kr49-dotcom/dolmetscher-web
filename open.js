@@ -12,6 +12,10 @@ export function isOpen(text, language) {
   return !!sets[language]?.has(text.toLowerCase().match(/\p{L}+(?=\P{L}*$)/u)?.[0])
 }
 
+/** Füllwörter und Grüße. Liegt die Übersetzung im Ohr zurück, wird so etwas nur gezeigt und nicht gesprochen. */
+const small = new Set('mhm hm uh um äh ähm eh em ah oh ja yes yeah si okay ok vale hello hi hallo hola bueno pues well'.split(' '))
+export const isSmall = text => (text.toLowerCase().normalize('NFKD').match(/[\p{L}]+/gu) ?? []).every(w => small.has(w))
+
 /** Vor diesen Wörtern beginnt ein neuer Gedanke. Dort lässt sich ein langer Satz teilen, ohne dass die Übersetzung leidet. */
 const joints = {
   en: [/^(and|but|so|because|then|or)$/i, /^(i|you|he|she|it|we|they|that|this|there|then|if|when|the|i'm|it's|we're|you're|they're|that's|there's|don't|let's)$/i],
