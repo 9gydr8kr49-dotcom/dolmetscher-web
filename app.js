@@ -7,7 +7,7 @@ import { log, copyLog, lastLines } from './log.js'
 import { background } from './background.js'
 
 const wait = seconds => new Promise(done => setTimeout(done, seconds * 1000))
-const version = 'Prototyp 9'
+const version = 'Prototyp 10'
 let engine, whisper, ears, sound, talk, people, meter, computing = false
 
 /** Führt eine Aufgabe aus und zeigt einen Fehler verständlich an, mit einem Knopf, der weiterhilft. */
@@ -61,7 +61,7 @@ async function load(first) {
   // Alle Hintergründe zugleich starten. Der langsamste bestimmt die Dauer.
   engine = background('engine.js', 1024)
   whisper = background('whisper.js', 512)
-  ears = new Worker('ears.js?15&mb=256', { type: 'module' })
+  ears = new Worker('ears.js?16&mb=256', { type: 'module' })
   const times = [], parts = 5
   const ready = async (name, promise) => { await promise; times.push(`${name} ${since()}`); paint(times.length / parts) }
   paint(0)

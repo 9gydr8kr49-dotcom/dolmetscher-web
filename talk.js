@@ -1,5 +1,5 @@
 // Das Gespräch: Wer spricht was, und wohin geht die Übersetzung?
-import { Faster } from './faster.js'
+import { Faster, Tight } from './faster.js'
 import { Stream } from './stream.js'
 import { show, bubble } from './screen.js'
 import { log } from './log.js'
@@ -18,6 +18,7 @@ export class Talk {
     Object.assign(this, parts)
     this.ears.onmessage = ({ data }) => { if (this.running) this[data.event]?.(data) }
     this.ears.postMessage({ do: 'deaf', on: false })
+    if (self.crossOriginIsolated) { this.counter = new Int32Array(new SharedArrayBuffer(4)); this.engine('share', this.counter.buffer) }
     log('Gespräch beginnt')
     this.listening()
   }
@@ -39,8 +40,13 @@ export class Talk {
     // Braucht die Stimme im Ohr gerade alle Rechenzeit, wartet das Mitverstehen bis zur nächsten Gelegenheit.
     if (!piece.pause && this.making && this.sound.ahead() < 1) return
     const turn = this.turns.get(piece.id)
-    if (turn) { turn.piece = piece; this.pump() }
+    if (!turn) return
+    turn.piece = piece
+    // Eine Pause sagt mehr als ein Stück mitten im Wort. Der laufende Durchgang ist damit überholt.
+    if (piece.pause && this.counter) Atomics.add(this.counter, 0, 1)
+    this.pump()
   }
+  tonfall({ id, length, tone }) { const turn = this.turns.get(id); if (turn) turn.tone = { length, tone } }
   fertig({ id, tone, still }) { const turn = this.turns.get(id); if (turn) { turn.end = { tone, at: performance.now() - still * 1000 }; this.pump() } }
   fehler({ text }) { log(`Gehör: ${text}`) }
 
@@ -82,7 +88,7 @@ export class Talk {
     }
     let heard
     const loudness = Math.sqrt(sound.reduce((sum, x) => sum + x * x, 0) / sound.length)
-    if (turn.who) heard = await this.engine('recognize', sound, turn.who === 'ich' ? 'de' : 'en')
+    if (turn.who) heard = await this.engine('recognize', sound, turn.who === 'ich' ? 'de' : 'en', piece.pause || !this.counter ? undefined : Atomics.load(this.counter, 0))
     else {
       if (!turn.alike) return
       heard = await this.engine('recognizeEither', sound, ['de', 'en'])
@@ -93,8 +99,9 @@ export class Talk {
       turn.who = who
       turn.sure = seconds > 2.5
       this.announce(turn)
-      if (who === 'fremd') return
+      if (who === 'fremd') { log(`fremde Stimme übergangen (ich ${turn.alike.me.toFixed(2)}, Gegenüber ${turn.alike.partner.toFixed(2)})`); return }
     }
+    if (heard.stale) return
     if (piece.print) this.people.learn(turn.who, piece.print, turn.alike ?? this.people.compare(piece.print), seconds, loudness)
     turn.took = Math.max(turn.took ?? 0, performance.now() - begin)
     turn.passes = (turn.passes ?? 0) + 1
@@ -104,7 +111,9 @@ export class Talk {
     turn.base = base
     turn.heardAt = begin
     turn.stream.heard(heard.text, { length: piece.cut + piece.length - base, seconds, pause: piece.pause && piece.cut + piece.pause - base })
-    this.ears.postMessage({ do: 'verdict', id: turn.id, verdict: turn.stream.verdict, who: turn.who })
+    // Klingt schon die kleine Pause nach Satzende und passt der Text dazu, muss niemand länger warten.
+    if (turn.who === 'partner' && piece.pause && turn.tone?.length === piece.length && turn.tone.tone >= 0.9 && turn.stream.verdict === 'ganz') turn.stream.close(piece.cut + piece.pause - base)
+    this.ears.postMessage({ do: 'verdict', id: turn.id, verdict: turn.stream.verdict, who: turn.who, sure: turn.sure })
   }
   /** Mein Gegenüber höre ich sofort, Satz für Satz. Was ich sage, kommt erst, wenn ich fertig bin: Solange das iPhone
    *  laut spricht, kann es nicht zuhören. */
@@ -140,7 +149,7 @@ export class Talk {
     if (!mine) this.making++
     try {
       const made = await voice('speak', job.translated, job.key)
-      if (!mine) this.pace = made.speed
+      if (!mine && job.translated.split(' ').length > 4) this.pace = made.speed
       return made
     } finally { voice.sounds.delete(job.key); if (!mine) this.making-- }
   }
@@ -164,11 +173,11 @@ export class Talk {
     let first, peak = 0
     // Ein kleiner Vorrat fängt Schwankungen beim Rechnen ab. Bei Rückstand spricht die Stimme im Ohr etwas schneller.
     let stock = [], stored = 0
-    const enough = loud ? 0.5 : Math.min(2, 0.4 + job.translated.length / 14 * Math.max(0, 1.15 - this.pace))
-    const faster = loud ? null : new Faster(24000)
+    const enough = loud ? 0.5 : Math.min(2, 0.2 + job.translated.length / 14 * Math.max(0, 1.15 - this.pace))
+    const faster = loud ? null : new Faster(24000), tight = new Tight(24000)
     const out = (part, last) => {
-      const speed = !faster ? 1 : sound.ahead() > 5 ? 1.45 : sound.ahead() > 3 ? 1.35 : sound.ahead() > 1.5 ? 1.2 : 1.08
-      if (faster) part = faster.push(part, speed, last)
+      const speed = !faster ? 1 : sound.ahead() > 4 ? 1.5 : sound.ahead() > 2 ? 1.4 : sound.ahead() > 0.8 ? 1.25 : 1.1
+      if (faster) part = faster.push(tight.push(part, last), speed, last)
       if (!part.length) return
       first ??= performance.now() + sound.ahead() * 1000
       sound.play(part, 24000)

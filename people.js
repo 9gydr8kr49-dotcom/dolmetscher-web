@@ -11,6 +11,8 @@ export class People {
   sure({ me, partner }) {
     if (me >= clear && me >= partner + 0.1) return 'ich'
     if (partner >= clear && partner >= me + 0.1) return 'partner'
+    // Kurz nach dem Gegenüber genügt eine schwächere Ähnlichkeit, wenn die Stimme gar nicht nach mir klingt.
+    if (partner >= 0.3 && me < 0.2) return 'partner'
   }
 
   /** Mit bekannter Sprache: Ich spreche `mine`, das Gegenüber die andere. */

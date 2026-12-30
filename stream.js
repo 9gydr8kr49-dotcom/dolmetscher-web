@@ -6,7 +6,7 @@ const plain = word => word.toLowerCase().replace(/[^\p{L}\p{N}']/gu, '')
 const same = (a, b) => a.length === b.length && a.every((w, i) => plain(w) === plain(b[i]))
 const short = /^(mr|mrs|ms|dr|st|prof|vs|no|nr|z\.b|d\.h|bzw|ca|etc|u\.s|a\.m|p\.m)\.$/i
 const ends = word => /[.!?]["”“]?$/.test(word) && !/\.\.\.$/.test(word) && !short.test(word)
-const rules = { follow: 2, enough: 5, comma: 9, limit: 13 }
+const rules = { follow: 2, enough: 4, comma: 9, limit: 13 }
 
 /** Nimmt vom Anfang weg, was schon übersetzt ist. Einzelne Wörter können sich beim erneuten Hören geändert haben. */
 export function rest(words, said) {
@@ -43,7 +43,8 @@ export class Stream {
     const older = [this.before, ...this.pauses.filter(p => p.at < length).map(p => rest(p.words, this.said))]
     const sure = end => words.length - end >= rules.enough || older.some(o => same(o.slice(0, end), words.slice(0, end)))
     let end = 0
-    for (let i = 0; i < words.length - rules.follow; i++) if (ends(words[i]) && /^["“„]?[\p{Lu}\p{N}]/u.test(words[i + 1]) && sure(i + 1)) end = i + 1
+    const offset = all.length - words.length, paused = end => this.pauses.some(p => p.at < length && p.words.length === offset + end && ends(p.words.at(-1)))
+    for (let i = 0; i < words.length - 1; i++) if (ends(words[i]) && (i < words.length - rules.follow || paused(i + 1)) && /^["“„]?[\p{Lu}\p{N}]/u.test(words[i + 1]) && sure(i + 1)) end = i + 1
     // Endlose Sätze am Komma teilen, sonst wartet man zu lange auf die Übersetzung.
     if (!end && seconds > rules.comma) for (let i = 3; i < words.length - 3; i++) if (/[,;:]$/.test(words[i]) && sure(i + 1)) end = i + 1
     this.before = words
@@ -72,6 +73,14 @@ export class Stream {
     this.cut(at)
     this.said = []; this.tail = tail; this.passes = []; this.before = this.left
     this.pauses = this.pauses.filter(p => p.at > at).map(p => ({ at: p.at - at, words: p.words.slice(done) }))
+  }
+
+  /** Satzende schon in einer kleinen Pause. */
+  close(at) {
+    if (!this.left.length) return
+    this.use(this.left.join(' '), at)
+    this.left = []
+    this.flush(at)
   }
 
   /** Die Person ist fertig: Der Rest wird übersetzt, auch wenn er unvollständig klingt. */

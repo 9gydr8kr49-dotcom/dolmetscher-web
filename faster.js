@@ -41,3 +41,29 @@ export class Faster {
     return result
   }
 }
+
+/** Nimmt die Stille am Anfang und Ende weg und kürzt lange Pausen dazwischen. */
+export class Tight {
+  constructor(rate, longest = 0.22) { this.step = Math.round(rate * 0.02); this.most = Math.round(longest / 0.02); this.quiet = []; this.rest = new Float32Array(0); this.begun = false }
+  push(sound, last) {
+    const { step } = this, all = new Float32Array(this.rest.length + sound.length), out = []
+    all.set(this.rest); all.set(sound, this.rest.length)
+    let at = 0
+    for (; at + step <= all.length; at += step) {
+      const part = all.subarray(at, at + step)
+      let sum = 0
+      for (const x of part) sum += x * x
+      if (Math.sqrt(sum / step) < 0.0012) { this.quiet.push(part); continue }
+      // Kurz vor dem ersten Laut etwas stehen lassen, sonst fehlt ein leiser Anfang.
+      const keep = this.begun ? this.quiet.length <= this.most ? this.quiet : [...this.quiet.slice(0, this.most / 2), ...this.quiet.slice(-this.most / 2)] : this.quiet.slice(-3)
+      out.push(...keep, part)
+      this.quiet = []; this.begun = true
+    }
+    this.rest = all.slice(at)
+    // Ein leises „t“ am Schluss gehört noch dazu.
+    if (last) { if (this.begun) out.push(...this.quiet.slice(0, 5)); this.quiet = [] }
+    const result = new Float32Array(out.length * step)
+    out.forEach((p, i) => result.set(p, i * step))
+    return result
+  }
+}

@@ -29,7 +29,14 @@ async function loadASR() {
 const memory = result => Object.fromEntries(decoder.inputNames.filter(n => /^(key|value)_/.test(n)).map(n => [n, result ? result[`next_${n}`] : new ort.Tensor('float32', new Float32Array(0), [1, 0, width])]))
 
 /** `sound` ist Mono mit 16 kHz. */
-async function recognize(sound, language) { return decode(await listen(sound), language) }
+async function recognize(sound, language, ticket) {
+  const known = await listen(sound)
+  return outdated(ticket) ? { stale: true } : decode(known, language, ticket)
+}
+/** Gemeinsamer Zähler mit der Seite: Ist er weiter als der Auftrag, wartet schon neuerer Ton. Dann gleich aufhören. */
+let counter
+const outdated = ticket => ticket !== undefined && counter && Atomics.load(counter, 0) > ticket
+const share = buffer => { counter = new Int32Array(buffer); return {} }
 
 /** Welche Sprache war das? Beide versuchen, das sicherere Ergebnis zählt. Das Hören wird nur einmal gerechnet. */
 async function recognizeEither(sound, languages) {
@@ -48,7 +55,7 @@ async function listen(sound) {
   return { length, known: await prepare.run({ enc_states: heard.enc_states, enc_mask: heard.enc_mask }) }
 }
 
-async function decode({ length, known }, language) {
+async function decode({ length, known }, language, ticket) {
   const id = name => tokens.indexOf(`<|${name}|>`)
   const prompt = ['startofcontext', 'startoftranscript', 'emo:undefined', language, language, 'pnc', 'noitn', 'notimestamp', 'nodiarize'].map(id)
   let mems = memory()
@@ -67,7 +74,7 @@ async function decode({ length, known }, language) {
   // Manchmal hält das Modell klar Gesprochenes für leer. Das Gehör hat aber Sprache gemeldet, also muss ein Wort kommen.
   for (const [i, token] of prompt.entries()) await step(token, i === prompt.length - 1)
   const words = [], limit = Math.ceil(length / 100 * 8) + 8
-  while (next !== end && words.length < limit) { sure += likely; words.push(tokens[next]); await step(next) }
+  while (next !== end && words.length < limit) { if (outdated(ticket)) return { stale: true }; sure += likely; words.push(tokens[next]); await step(next) }
   return { text: words.filter(w => !/^<\|/.test(w)).join('').replace(/▁/g, ' ').replace(/\s+([.,!?])/g, '$1').trim(), sure: (sure + likely) / (words.length + 1) }
 }
 
@@ -131,7 +138,7 @@ async function encodeVoice(recorded, clean = true) {
 const useVoice = async ({ data }) => { await speech.use(data); return {} }
 const speak = (text, id) => speech.speak(text, sound => postMessage({ sound, id }))
 
-const work = { loadASR, loadMT, loadTTS, recognize, recognizeEither, translate, encodeVoice, useVoice, speak, about: () => ({ threads: ort.env.wasm.numThreads, memory: memories.map(m => m.buffer.byteLength >> 20) }) }
+const work = { loadASR, loadMT, loadTTS, recognize, recognizeEither, share, translate, encodeVoice, useVoice, speak, about: () => ({ threads: ort.env.wasm.numThreads, memory: memories.map(m => m.buffer.byteLength >> 20) }) }
 let queue = Promise.resolve()
 onmessage = ({ data: { id, name, args } }) => {
   queue = queue.then(async () => {

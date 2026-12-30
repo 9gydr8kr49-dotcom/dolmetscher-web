@@ -2,6 +2,17 @@
 import { PocketTTSEngine } from './vendor/pocket-tts.js'
 import { bytes } from './files.js'
 
+/** Sekunden, in denen wirklich etwas zu hören ist. */
+function voiced(parts) {
+  let count = 0
+  for (const part of parts) for (let at = 0; at + 480 <= part.length; at += 480) {
+    let sum = 0
+    for (let i = at; i < at + 480; i++) sum += part[i] * part[i]
+    if (Math.sqrt(sum / 480) > 0.012) count++
+  }
+  return count * 0.02
+}
+
 export async function loadVoice(ort, language, progress, options = {}) {
   const engine = await PocketTTSEngine.load({
     tensor: (type, data, dims) => new ort.Tensor(type, data, dims),
@@ -11,9 +22,10 @@ export async function loadVoice(ort, language, progress, options = {}) {
       return ort.InferenceSession.create(transform ? transform(data) : data, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' })
     },
   }, { voiceCloning: false, ...options })
+  let stopped = false
   const usual = engine.bundle.model_recommended_frames_after_eos
   return {
-    stop: () => engine.stop(),
+    stop: () => { stopped = true; engine.stop() },
     async use(data) {
       engine.unloadVoice('ich')
       await engine.loadVoiceEmbedding({ data, shape: [1, data.length / 1024, 1024] }, 'ich')
@@ -24,10 +36,25 @@ export async function loadVoice(ort, language, progress, options = {}) {
       engine.bundle.model_recommended_frames_after_eos = text.split(/\s+/).length < 5 ? 5 : usual
       const begin = performance.now()
       let first, seconds = 0
-      await engine.generate(text, 'ich', {
-        maxFrames: 25 + 10 * text.split(/\s+/).length, firstChunkFrames: 2, deliveryFrames: 6,
-        onChunk: sound => { first ??= Math.round(performance.now() - begin); seconds += sound.length / 24000; onsound(sound) },
-      })
+      const words = text.split(/\s+/).length, seed = engine.options.seed
+      const make = give => engine.generate(text, 'ich', { maxFrames: 25 + 10 * words, firstChunkFrames: 2, deliveryFrames: 6, onChunk: give })
+      const give = sound => { first ??= Math.round(performance.now() - begin); seconds += sound.length / 24000; onsound(sound) }
+      if (words > 4) await make(give)
+      else {
+        // Ganz kurze Sätze geraten manchmal fast stumm. Erst prüfen, dann abspielen, sonst mit anderem Startwert noch einmal.
+        let best = [], most = -1
+        for (const other of [seed, seed + 3, seed + 10, seed + 4]) {
+          const parts = []
+          engine.options.seed = other
+          stopped = false
+          await make(sound => parts.push(sound.slice()))
+          const loud = voiced(parts)
+          if (loud > most) { best = parts; most = loud }
+          if (stopped || loud > 0.15) break
+        }
+        engine.options.seed = seed
+        best.forEach(give)
+      }
       return { first, seconds, speed: seconds * 1000 / (performance.now() - begin) }
     },
   }
