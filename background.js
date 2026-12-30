@@ -1,7 +1,7 @@
 // Aufträge an einen Hintergrund, der rechnet. Töne kommen stückweise, noch bevor der Auftrag fertig ist.
 let number = 0
 export function background(file, limit, threads = 2) {
-  const worker = new Worker(`${file}?21&mb=${limit}&kerne=${threads}`, { type: 'module' }), waiting = {}
+  const worker = new Worker(`${file}?22&mb=${limit}&kerne=${threads}`, { type: 'module' }), waiting = {}
   worker.onmessage = ({ data }) => {
     if (data.progress) return call.progress?.(data)
     if (data.sound) return call.sounds.get(data.id)?.(data)

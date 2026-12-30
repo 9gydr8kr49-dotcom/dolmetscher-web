@@ -32,12 +32,14 @@ async function imprint(sound) {
 const join = parts => { const all = new Float32Array(parts.length * block); parts.forEach((p, i) => all.set(p, i * block)); return all }
 let past = [], speech = null, deaf = false, reading = false, number = 0
 
-/** Das Mikrofon des iPhones ist ohne Aufbereitung sehr leise. Der Lauteste der letzten Sekunden gibt das Maß vor. */
+/** Das Mikrofon des iPhones ist ohne Aufbereitung sehr leise. Der Lauteste der letzten Sekunden gibt das Maß vor.
+ *  Ist niemand mehr dran, sinkt es schnell: Wer leiser spricht als die Person davor, wäre sonst lange nicht zu hören.
+ *  In den Atempausen eines Satzes bleibt es, sonst klingt Rauschen dort wie Sprache. */
 let top = 0.03
 function louder(sound) {
   let peak = 0
   for (const x of sound) peak = Math.max(peak, Math.abs(x))
-  top = Math.max(0.01, peak, top * 0.997)
+  top = Math.max(0.01, peak, top * (speech || reading ? 0.997 : 0.98))
   return sound.map(x => x * 0.5 / top)
 }
 

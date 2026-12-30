@@ -123,6 +123,8 @@ export class Talk {
       turn.who = who
       turn.sure = seconds > 2.5
       this.announce(turn)
+      // Verstanden wurde es in der anderen Sprache: noch einmal in der richtigen.
+      if (who !== 'fremd' && heard.language !== this.route(who)[0]) { log(`${who}: klang nach ${heard.language} (Vorsprung ${heard.lead.toFixed(2)}), Stimme ich ${turn.alike.me.toFixed(2)}`); heard = await this.engine('recognize', sound, this.route(who)[0]) }
       if (who === 'fremd') { log(`fremde Stimme übergangen (ich ${turn.alike.me.toFixed(2)}, Gegenüber ${turn.alike.partner.toFixed(2)})`); return }
     }
     if (heard.stale) return
@@ -233,6 +235,7 @@ export class Talk {
     if (loud) this.ears.postMessage({ do: 'deaf', on: true })
     const before = sound.loudness, switched = await sound.route(mine ? sound.speaker : sound.ear)
     let first, peak = 0
+    const said = []
     // Ein kleiner Vorrat fängt Schwankungen beim Rechnen ab. Bei Rückstand spricht die Stimme im Ohr etwas schneller.
     let stock = [], stored = 0
     const enough = loud ? 0.5 : Math.min(2, 0.2 + job.translated.length / 14 * Math.max(0, 1.15 - this.pace))
@@ -244,6 +247,7 @@ export class Talk {
       if (faster) part = faster.push(tight.push(part, last), speed, last)
       if (!part.length) return
       first ??= performance.now() + sound.ahead() * 1000
+      if (loud) said.push(part)
       sound.play(part, 24000)
     }
     job.play = ({ sound: part }) => {
@@ -257,8 +261,21 @@ export class Talk {
     stock?.forEach(p => out(p))
     if (faster) out(new Float32Array(0), true)
     if (loud) await sound.silence()
+    // Das Mikrofon muss die Stimme aus dem Lautsprecher deutlich hören. Sonst kam sie woanders heraus, etwa im Ohr:
+    // neu umschalten und noch einmal sagen. Hilft das nicht, liegt es nicht am Ausgang, dann nicht weiter prüfen.
+    const rise = () => 20 * Math.log10((peak + 1e-5) / (before + 1e-5))
+    if (mine && sound.ear && this.running && !this.deafspeaker && rise() < 6) {
+      const was = rise()
+      peak = 0
+      sound.current = undefined
+      await sound.route(sound.speaker)
+      said.forEach(part => sound.play(part, 24000))
+      await sound.silence()
+      this.deafspeaker = rise() < 6
+      log(`Aus dem Lautsprecher kam nichts an (${was.toFixed(0)} dB), noch einmal gesprochen: ${rise().toFixed(0)} dB`)
+    }
     clearInterval(watch)
-    log(`${job.who} (ich ${turn.alike?.me.toFixed(2)}, Gegenüber ${turn.alike?.partner.toFixed(2)}, ${turn.why}), ${job.text.split(/\s+/).length} Wörter, ${job.end ? `Pause ${Math.round(job.closed - job.over)}, Tonfall ${job.end.tone?.toFixed(2)}` : 'mitten im Reden'}, Durchgang bis ${Math.round(turn.took)}, Übersetzung ${job.moved}, Umschalten ${switched}, Ton nach ${Math.round(first - job.over)} ms, ${speed.toFixed(1)}-fach, Vorrat ${sound.ahead().toFixed(1)} s${loud ? `, Mikrofon ${(20 * Math.log10((peak + 1e-5) / (before + 1e-5))).toFixed(0)} dB lauter` : ''}, ${sound.context.state}`)
+    log(`${job.who} (ich ${turn.alike?.me.toFixed(2)}, Gegenüber ${turn.alike?.partner.toFixed(2)}, ${turn.why}), ${job.text.split(/\s+/).length} Wörter, ${job.end ? `Pause ${Math.round(job.closed - job.over)}, Tonfall ${job.end.tone?.toFixed(2)}` : 'mitten im Reden'}, Durchgang bis ${Math.round(turn.took)}, Übersetzung ${job.moved}, Umschalten ${switched}, Ton nach ${Math.round(first - job.over)} ms, ${speed.toFixed(1)}-fach, Vorrat ${sound.ahead().toFixed(1)} s${loud ? `, Mikrofon ${rise().toFixed(0)} dB lauter` : ''}, ${sound.context.state}`)
     if (!this.running) return
     if (loud) {
       await wait(0.15)

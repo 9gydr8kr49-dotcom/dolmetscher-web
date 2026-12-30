@@ -8,9 +8,9 @@ import { log, copyLog, lastLines } from './log.js'
 import { background } from './background.js'
 
 const wait = seconds => new Promise(done => setTimeout(done, seconds * 1000))
-const version = 'Prototyp 15'
+const version = 'Prototyp 16'
 const mine = `stimme-${partner.code}`
-let engine, whisper, ears, sound, talk, people, meter, guard, computing = false
+let engine, whisper, ears, sound, talk, people, meter, guard, idle, computing = false
 
 /** Führt eine Aufgabe aus und zeigt einen Fehler verständlich an, mit einem Knopf, der weiterhilft. */
 const act = action => () => Promise.resolve(action()).catch(fail)
@@ -32,15 +32,27 @@ function fail(error) {
 
 /** Mikrofon und Ton freigeben. */
 function quiet() {
+  rest()
   clearInterval(meter)
+  clearTimeout(idle)
+  sound?.close()
+}
+/** Gespräch zu Ende, aber Mikrofon und Ausgang bleiben offen: Das iPhone wählt beides sonst bei jedem Schritt neu und
+ *  nimmt dann manchmal die AirPods. Nach zwei Minuten ohne Benutzung wird alles freigegeben. */
+function rest() {
   clearInterval(guard)
   talk?.stop()
   talk = null
-  sound?.close()
+  if (sound) sound.onear = null
+  clearTimeout(idle)
+  idle = setTimeout(() => { if (!talk && !computing) quiet() }, 120000)
 }
 
 async function open() {
+  clearTimeout(idle)
+  if (sound?.ready) { await sound.look(); return sound.state() }
   quiet()
+  clearTimeout(idle)
   sound = new Sound()
   const result = await sound.open()
   log(`Mikrofon ${result.microphone}: ${result.tries}. Zur Wahl: ${result.inputs}. Ohr: ${result.ear ?? 'keins'}, Lautsprecher: ${sound.speaker?.label ?? 'nicht wählbar'}`)
@@ -72,7 +84,7 @@ async function load(first) {
 
 /** Nur das Gehör. Mehr braucht es zum Einrichten nicht, das spart viel Speicher. */
 async function prepareEars() {
-  ears = new Worker('ears.js?21&mb=256', { type: 'module' })
+  ears = new Worker('ears.js?22&mb=256', { type: 'module' })
   await new Promise((done, fail) => {
     ears.onmessage = ({ data }) => data.event === 'bereit' ? done() : fail(new Error(data.text))
     ears.onerror = event => fail(new Error(event.message || 'Gehör gestoppt'))
@@ -126,7 +138,7 @@ async function testMicrophone() {
   show({ step: 1, title: 'Ich höre dich', orb: 'gut' })
   await wait(1.2)
   stay()
-  if (people) { quiet(); home() } else askVoice()
+  if (people) { rest(); home() } else askVoice()
 }
 
 function microphoneDead() {
@@ -167,7 +179,7 @@ function heard(judge) {
 // --- Schritt 3: Stimme ---
 // Nur auf Deutsch: Die Stimme muss für jede Sprache taugen, auch für solche, die man selbst nicht lesen kann.
 const text = 'Guten Tag, ich bin heute zum ersten Mal hier und freue mich sehr darauf. Können Sie mir bitte den Weg zum Bahnhof zeigen? Ich würde gern noch vor dem Abend ankommen und unterwegs etwas Gutes essen.'
-const askVoice = () => show({ step: 2, title: 'Jetzt deine Stimme', detail: 'Du liest einen kurzen Text auf Deutsch vor. Danach spricht der Dolmetscher mit deiner Stimme. Die Aufnahme bleibt auf dem iPhone.', main: ['Los geht’s', act(record)], more: people && ['Abbrechen', () => { quiet(); home() }] })
+const askVoice = () => show({ step: 2, title: 'Jetzt deine Stimme', detail: 'Du liest einen kurzen Text auf Deutsch vor. Danach spricht der Dolmetscher mit deiner Stimme. Die Aufnahme bleibt auf dem iPhone.', main: ['Los geht’s', act(record)], more: people && ['Abbrechen', () => { rest(); home() }] })
 
 /** 24 kHz auf 16 kHz. */
 const lower = sound => Float32Array.from({ length: Math.floor(sound.length / 1.5) }, (_, i) => { const at = i * 1.5, k = Math.floor(at); return sound[k] + ((sound[k + 1] ?? 0) - sound[k]) * (at - k) })
@@ -295,7 +307,7 @@ async function demo() {
   const all = joined(heard)
   const { text } = await engine('recognize', all, partner.code), loud = Math.sqrt(all.reduce((sum, x) => sum + x * x, 0) / all.length)
   log(`Hörprobe: Umschalten ${switched} ms, Mikrofon ${(20 * Math.log10((loud + 1e-5) / (before + 1e-5))).toFixed(0)} dB lauter, davon verstanden ${Math.round(known(text) * 100)} %, ${sound.context.sampleRate} Hz, ${sound.context.state}`)
-  show({ step: 2, title: 'Hast du dich gehört?', detail: 'Zu leise? Dann hör es dir noch einmal an und drück währenddessen am iPhone auf „Lauter“.', main: ['Ja, weiter', () => { quiet(); home() }], more: ['Noch einmal anhören', act(demo)] })
+  show({ step: 2, title: 'Hast du dich gehört?', detail: 'Zu leise? Dann hör es dir noch einmal an und drück währenddessen am iPhone auf „Lauter“.', main: ['Ja, weiter', () => { rest(); home() }], more: ['Noch einmal anhören', act(demo)] })
 }
 
 // --- Fertig eingerichtet ---
@@ -309,19 +321,20 @@ async function start(alone = false) {
   show({ title: 'Einen Moment', detail: 'Mikrofon und AirPods werden verbunden.' })
   const { silent, foreign } = await open()
   if (silent) return microphoneDead()
-  if (foreign) {
-    quiet()
-    return show({ title: 'Das iPhone hört gerade über die AirPods', detail: 'So versteht es dein Gegenüber schlecht. Nimm die AirPods kurz heraus, setz sie wieder ein und versuch es noch einmal.', orb: 'warnung', main: ['Noch einmal', act(start)] })
-  }
+  // Gleich nach dem Einsetzen stehen die AirPods manchmal noch nicht in der Liste.
+  for (let i = 0; i < 8 && !sound.ear && !alone; i++) { await wait(0.25); stay(); await sound.look() }
   if (!sound.ear && !alone) {
-    quiet()
-    return show({ title: 'Keine AirPods verbunden', detail: 'Mit AirPods hörst du die Übersetzung, während dein Gegenüber spricht. Ohne sie spricht das iPhone laut, erst nach zwei Sekunden Stille. Währenddessen hört es nicht zu.', orb: 'warnung', main: ['Noch einmal suchen', act(start)], more: ['Ohne AirPods starten', act(() => start(true))] })
+    // Sobald sie da sind, geht es von selbst los.
+    sound.onear = () => { if (sound.ear && !talk) { sound.onear = null; act(start)() } }
+    return show({ title: 'Setz deine AirPods ein', detail: 'Es geht von selbst los, sobald sie verbunden sind. Ohne AirPods spricht das iPhone laut, erst nach zwei Sekunden Stille, und hört währenddessen nicht zu.', orb: 'warnung', main: ['Ohne AirPods starten', act(() => start(true))], more: ['Zurück', () => { rest(); home() }] })
   }
+  sound.onear = null
+  if (foreign) log('Gespräch läuft mit dem Mikrofon der AirPods')
   await sound.route(sound.ear)
   sound.alive = performance.now()
   guard = setInterval(() => sound.watch(), 500)
   $('list').replaceChildren()
-  talk = new Talk({ engine, whisper, ears, sound, people, partner, leave: () => { quiet(); home() } })
+  talk = new Talk({ engine, whisper, ears, sound, people, partner, leave: () => { rest(); home() } })
 }
 
 // Wer die Seite verlässt oder eine andere App öffnet, bekommt das Mikrofon sofort zurück.
