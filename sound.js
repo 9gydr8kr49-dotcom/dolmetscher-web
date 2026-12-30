@@ -36,11 +36,23 @@ export class Sound {
     this.key.play().catch(() => {}); this.switcher.play().catch(() => {})
     navigator.wakeLock?.request('screen').then(lock => { this.lock = lock }, () => {})
     await this.microphone(true)
-    const devices = await navigator.mediaDevices.enumerateDevices()
-    const own = devices.find(d => d.kind === 'audioinput' && /iphone/i.test(d.label))
-    // Ohne die Aufbereitung von Safari, denn die schaltet um und macht leiser. Dafür ist das Signal schwach.
-    const raw = { ...(own && { deviceId: { exact: own.deviceId } }), echoCancellation: false, noiseSuppression: false, autoGainControl: false }
-    await this.microphone(raw)
+    // Das iPhone-Mikrofon steht manchmal erst nach einem Augenblick in der Liste. Ohne es nähme Safari das der AirPods:
+    // Das hört dein Gegenüber schlecht, und der Ton im Ohr klingt dann abgehackt wie am Telefon.
+    let devices, own, raw
+    for (let i = 0; i < 8; i++) {
+      devices = await navigator.mediaDevices.enumerateDevices()
+      const inputs = devices.filter(d => d.kind === 'audioinput')
+      own = inputs.find(d => /iphone|eingebaut|built.?in/i.test(d.label)) ?? inputs.find(d => d.deviceId && d.deviceId === Sound.known)
+      // Ohne die Aufbereitung von Safari, denn die schaltet um und macht leiser. Dafür ist das Signal schwach.
+      raw = { ...(own && { deviceId: { exact: own.deviceId } }), echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+      if (own) {
+        await this.microphone(raw)
+        if (!/airpods/i.test(this.stream.getAudioTracks()[0].label)) { Sound.known = own.deviceId; break }
+      } else if (inputs.length < 2 && !/airpods/i.test(inputs[0]?.label ?? '')) { await this.microphone(raw); break }
+      if (this.closed) break
+      await wait(0.25)
+    }
+    this.inputs = devices.filter(d => d.kind === 'audioinput').map(d => d.label || '?').join(' | ')
     await this.context.audioWorklet.addModule('listen.js')
     if (this.closed) { this.close(); throw Object.assign(new Error('Beim Öffnen verlassen'), { left: true }) }
     this.listen()
@@ -64,7 +76,7 @@ export class Sound {
     this.speaker = fixed.find(d => /lautsprecher|speaker/i.test(d.label)) ?? outputs.find(d => /lautsprecher|speaker/i.test(d.label))
     this.ear = fixed.find(d => d !== this.speaker && !/lautsprecher|speaker|empfänger|receiver/i.test(d.label))
     this.current = undefined
-    return { microphone: this.stream.getAudioTracks()[0].label, ear: this.ear?.label, silent: this.tries.at(-1) !== 'gut', tries: this.tries.join(', ') }
+    return { inputs: this.inputs, foreign: /airpods/i.test(this.stream.getAudioTracks()[0].label), microphone: this.stream.getAudioTracks()[0].label, ear: this.ear?.label, silent: this.tries.at(-1) !== 'gut', tries: this.tries.join(', ') }
   }
 
   async microphone(audio) {

@@ -14,7 +14,9 @@ export class People {
   }
 
   /** Mit bekannter Sprache: Ich spreche `mine`, das Gegenüber die andere. */
-  byLanguage({ me, partner }, own, seconds, loudness, now = performance.now()) {
+  byLanguage({ me, partner }, own, seconds, loudness, lead = 1, now = performance.now()) {
+    // Ein kurzes „Mhm“ oder „Hello“ hat kaum eine Sprache. Dann zählt, ob die Stimme wenigstens etwas nach mir klingt.
+    if (own && lead < 0.2 && me < 0.25) own = false
     if (own) return me >= 0.12 || seconds < 1.2 ? 'ich' : 'fremd'
     // Nebengespräch: Das Gegenüber sprach gerade noch, und diese Stimme ist anders und deutlich leiser.
     const { other } = this

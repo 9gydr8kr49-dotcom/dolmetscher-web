@@ -2,12 +2,12 @@ import { Sound } from './sound.js'
 import { People } from './people.js'
 import { Talk } from './talk.js'
 import { $, show, level } from './screen.js'
-import { keep, kept, loaded } from './files.js'
+import { keep, kept, missing, fetchAll } from './files.js'
 import { log, copyLog, lastLines } from './log.js'
 import { background } from './background.js'
 
 const wait = seconds => new Promise(done => setTimeout(done, seconds * 1000))
-const version = 'Prototyp 8'
+const version = 'Prototyp 9'
 let engine, whisper, ears, sound, talk, people, meter, computing = false
 
 /** Führt eine Aufgabe aus und zeigt einen Fehler verständlich an, mit einem Knopf, der weiterhilft. */
@@ -40,7 +40,7 @@ async function open() {
   quiet()
   sound = new Sound()
   const result = await sound.open()
-  log(`Mikrofon ${result.microphone}: ${result.tries}. Ohr: ${result.ear ?? 'keins'}, Lautsprecher: ${sound.speaker?.label ?? 'nicht wählbar'}`)
+  log(`Mikrofon ${result.microphone}: ${result.tries}. Zur Wahl: ${result.inputs}. Ohr: ${result.ear ?? 'keins'}, Lautsprecher: ${sound.speaker?.label ?? 'nicht wählbar'}`)
   meter = setInterval(() => level(sound.loudness), 60)
   sound.onsound = part => ears.postMessage({ do: 'hear', sound: part })
   return result
@@ -50,34 +50,32 @@ async function open() {
 async function load(first) {
   navigator.storage?.persist?.()
   navigator.wakeLock?.request('screen').catch(() => {})
-  log('Laden beginnt')
-  const parts = [[320, 'loadASR'], [75, 'loadMT'], [130, 'loadTTS'], [145, 'ohr'], [39, 'gehör']], all = parts.reduce((sum, [size]) => sum + size, 0)
-  let before = 0
+  const begin = performance.now(), since = () => ((performance.now() - begin) / 1000).toFixed(1)
   const paint = share => show({ step: 0, title: first ? 'Wird heruntergeladen' : 'Einen Moment', detail: first ? 'Bleib im WLAN und lass diese Seite offen. Das passiert nur einmal.' : 'Der Dolmetscher wird vorbereitet.', progress: share })
   paint(0)
+  if (first) {
+    await fetchAll(first, paint)
+    log(`${(first.size / 1e6).toFixed(0)} MB heruntergeladen: ${since()} s`)
+    first = null
+  }
+  // Alle Hintergründe zugleich starten. Der langsamste bestimmt die Dauer.
   engine = background('engine.js', 1024)
   whisper = background('whisper.js', 512)
-  const weights = { 'asr-encoder.onnx': [0, 0.6], 'asr-prepare.onnx': [0.6, 0.05], 'asr-decoder.onnx': [0.65, 0.35], 'mt-de-en': [0, 0.5], 'mt-en-de': [0.5, 0.5], 'tts-text_conditioner.onnx': [0, 0.15], 'tts-flow_lm_main.onnx': [0.15, 0.6], 'tts-flow_lm_flow.onnx': [0.75, 0.1], 'tts-mimi_decoder.onnx': [0.85, 0.15], duration: [0, 0.03], text: [0.03, 0.25], vector: [0.28, 0.54], vocoder: [0.82, 0.18] }
-  let size = 0
-  engine.progress = whisper.progress = ({ progress, done, size: of }) => { const [from, part] = weights[progress] ?? [0, 0]; paint((before + size * (from + part * done / of)) / all) }
-  for (const [weight, name] of parts) {
-    size = weight
-    const begin = performance.now()
-    if (name === 'ohr') log(`Speicher Ohrstimme ${(await whisper('load')).memory.join('+')} MB`)
-    else if (name === 'gehör') {
-      ears = new Worker('ears.js?14&mb=256', { type: 'module' })
-      await new Promise((done, fail) => {
-        ears.onmessage = ({ data }) => data.event === 'bereit' ? done() : fail(new Error(data.text))
-        ears.onerror = event => fail(new Error(event.message || 'Gehör gestoppt'))
-      })
-    } else await engine(name)
-    log(`${name} geladen: ${((performance.now() - begin) / 1000).toFixed(1)} s`)
-    before += weight
-    paint(before / all)
-  }
+  ears = new Worker('ears.js?15&mb=256', { type: 'module' })
+  const times = [], parts = 5
+  const ready = async (name, promise) => { await promise; times.push(`${name} ${since()}`); paint(times.length / parts) }
+  paint(0)
+  await Promise.all([
+    (async () => { for (const name of ['loadASR', 'loadMT', 'loadTTS']) await ready(name.slice(4), engine(name)) })(),
+    ready('Ohr', whisper('load')),
+    ready('Gehör', new Promise((done, fail) => {
+      ears.onmessage = ({ data }) => data.event === 'bereit' ? done() : fail(new Error(data.text))
+      ears.onerror = event => fail(new Error(event.message || 'Gehör gestoppt'))
+    })),
+  ])
   const { threads, memory } = await engine('about')
-  log(`${version}, ${navigator.userAgent.match(/Version\/[\d.]+/)?.[0] ?? 'anderer Browser'}, Kerne ${threads}, Speicher ${memory.join('+')} MB`)
-  const [print, voice] = await Promise.all([kept('abdruck-2'), kept('stimme-2')])
+  log(`${version}, ${navigator.userAgent.match(/Version\/[\d.]+/)?.[0] ?? 'anderer Browser'}, bereit nach s: ${times.join(', ')}, Kerne ${threads}+${threads} von ${navigator.hardwareConcurrency}, Speicher ${memory.join('+')} MB, dauerhaft ${await navigator.storage?.persisted?.()}`)
+  const [print, voice] = await Promise.all([kept('abdruck-2'), kept('stimme-3')])
   if (print && voice) { await useVoice(print, voice); return home() }
   askMicrophone()
 }
@@ -212,8 +210,11 @@ async function record() {
     show({ step: 2, title: 'Das wurde noch nicht gut', detail: 'Deine Stimme war nicht klar genug zu verstehen. Such dir einen ruhigen Platz und halte das iPhone beim Lesen etwa 30 cm vor den Mund.', orb: 'warnung', main: ['Noch einmal lesen', act(record)] })
     return
   }
+  // Die Aufnahmen selbst bleiben auch hier, damit eine neue Fassung kein neues Vorlesen braucht.
+  await keep('probe-1', takes[0].slice().buffer)
+  await keep('probe-2', takes[1].slice().buffer)
   await keep('abdruck-2', print.slice().buffer)
-  await keep('stimme-2', best.data.slice().buffer)
+  await keep('stimme-3', best.data.slice().buffer)
   await useVoice(print, best.data)
   example = best.sound
   computing = false
@@ -269,8 +270,12 @@ const home = () => show({
 
 async function start() {
   show({ title: 'Einen Moment', detail: 'Mikrofon und AirPods werden verbunden.' })
-  const { silent } = await open()
+  const { silent, foreign } = await open()
   if (silent) return microphoneDead()
+  if (foreign) {
+    quiet()
+    return show({ title: 'Das iPhone hört gerade über die AirPods', detail: 'So versteht es dein Gegenüber schlecht. Nimm die AirPods kurz heraus, setz sie wieder ein und versuch es noch einmal.', orb: 'warnung', main: ['Noch einmal', act(start)] })
+  }
   await sound.route(sound.ear)
   $('list').replaceChildren()
   talk = new Talk({ engine, whisper, ears, sound, people, leave: () => { quiet(); home() } })
@@ -300,7 +305,9 @@ async function begin() {
     if (!crossOriginIsolated && !sessionStorage.getItem('neu')) { sessionStorage.setItem('neu', '1'); location.reload(); return }
   }
   caches.delete('modelle-1')
-  if (await loaded()) return load(false)
-  show({ step: 0, title: 'Dein Dolmetscher', detail: 'Du sprichst Deutsch, dein Gegenüber hört dich auf Englisch. Lade ihn einmal herunter, danach geht er auch ohne Internet.', main: ['Herunterladen (620 MB)', act(() => load(true))] })
+  const need = await missing().catch(error => { log(`Speicher: ${error.message}`); throw error })
+  if (!need.open.length) return load()
+  log(`Es fehlen ${need.open.length} Teile, vorhanden ${need.known}`)
+  show({ step: 0, title: 'Dein Dolmetscher', detail: need.known ? 'Die neue Fassung hat andere Stimmen. Lade sie einmal herunter, danach geht alles auch ohne Internet.' : 'Du sprichst Deutsch, dein Gegenüber hört dich auf Englisch. Lade ihn einmal herunter, danach geht er auch ohne Internet.', main: [`Herunterladen (${Math.round(need.size / 1e6)} MB)`, act(() => load(need))] })
 }
 begin().catch(fail)

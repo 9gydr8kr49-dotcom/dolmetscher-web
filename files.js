@@ -1,7 +1,7 @@
 // Lädt die Modelle in Teilen und legt sie auf dem Gerät ab. Beim nächsten Öffnen kommt nichts mehr aus dem Netz.
 const store = 'modelle-2'
 // Die Zahl erhöhen, sobald sich das Verzeichnis ändert, sonst gilt auf dem Gerät weiter das alte.
-const list = 'models/index.json?13'
+const list = 'models/index.json?15'
 let index
 
 async function part(path) {
@@ -33,9 +33,33 @@ export const json = async name => JSON.parse(new TextDecoder().decode(await byte
 const own = 'ich-1'
 export async function keep(name, data) { await (await caches.open(own)).put(`/${name}`, new Response(data)) }
 export async function kept(name) { return (await (await caches.open(own)).match(`/${name}`))?.arrayBuffer() }
-export async function loaded() {
-  const cache = await caches.open(store), first = await cache.match(list)
-  if (!first) return false
-  const have = new Set((await cache.keys()).map(r => r.url.split('/').pop()))
-  return Object.values(await first.json()).every(entry => entry.parts.every(p => have.has(p)))
+/** Was fehlt noch auf dem Gerät? Was nur eine ältere Fassung brauchte, wird dabei gelöscht. */
+export async function missing() {
+  const cache = await caches.open(store)
+  let first = await cache.match(list)
+  if (!first) {
+    await part(list)
+    first = await cache.match(list)
+    if (!first) throw new Error('Kein Speicherplatz für die Sprachmodelle')
+  }
+  const all = [], have = new Set()
+  for (const { bytes: size, parts } of Object.values(await first.json())) parts.forEach((name, i) => all.push({ name, size: Math.min(size - i * (40 << 20), 40 << 20) }))
+  const need = new Set(all.map(p => p.name))
+  for (const request of await cache.keys()) { const name = request.url.split('/').pop(); if (need.has(name)) have.add(name); else if (!request.url.endsWith(list)) await cache.delete(request) }
+  const open = all.filter(p => !have.has(p.name))
+  return { open, size: open.reduce((sum, p) => sum + p.size, 0), known: have.size }
+}
+/** Mehrere Teile zugleich laden. Was schon da ist, bleibt bei einem Abbruch erhalten. */
+export async function fetchAll({ open, size }, progress) {
+  const waiting = [...open].sort((a, b) => b.size - a.size)
+  let done = 0
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    for (let next; (next = waiting.shift());) {
+      for (let tries = 1; ; tries++) {
+        try { await part(`models/${next.name}`); break } catch (error) { if (tries === 3) throw error; await new Promise(r => setTimeout(r, 1000 * tries)) }
+      }
+      done += next.size
+      progress(done / size)
+    }
+  }))
 }

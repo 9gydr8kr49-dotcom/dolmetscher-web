@@ -9,7 +9,7 @@ import { createSmartTurnFeatureExtractor } from './vendor/turn-features.js'
 ort.env.wasm.wasmPaths = new URL('./vendor/', import.meta.url).href
 ort.env.wasm.numThreads = 1
 const block = 512, rate = 16000, seconds = blocks => blocks * block / rate
-const rules = { lead: 0.35, pause: 0.26, end: 0.4, mine: 0.5, theirs: 0.85, torn: 1.1, openEnd: 1.4, thinking: 1.7, unknown: 1.1, late: 0.5, shortest: 0.35, longest: 14, patient: 10 }
+const rules = { lead: 0.35, pause: 0.16, every: 1.3, mineEvery: 5, end: 0.35, mine: 0.5, theirs: 0.65, torn: 1.0, openEnd: 1.4, thinking: 1.7, unknown: 1.1, shortest: 0.3 }
 
 const tone = createSmartTurnFeatureExtractor()
 let vad, print, turn, h, c
@@ -41,8 +41,8 @@ function louder(sound) {
   return sound.map(x => x * 0.5 / top)
 }
 
-/** Zustand eines Satzes: `quiet` zählt die Stille am Ende. Bei kurzer Stille wird schon gerechnet („vielleicht“),
- *  bei etwas längerer gilt der Satz als beendet. Spricht die Person weiter, verfällt das Vorgerechnete. */
+/** `parts` ist alles, was noch nicht übersetzt ist. In jeder kleinen Pause und sonst alle `every` Sekunden geht es zum
+ *  Verstehen. Wer fertig ist, zeigt erst die längere Stille („fertig“). */
 async function hear(sound) {
   if (deaf) return
   const result = await vad.run({ x: new ort.Tensor('float32', louder(sound), [1, block]), h, c })
@@ -53,36 +53,37 @@ async function hear(sound) {
     past.push(sound)
     if (seconds(past.length) > rules.lead) past.shift()
     run = talking ? run + 1 : 0
-    if (run >= 3) { speech = { id: ++number, parts: past, voiced: run, quiet: 0 }; past = []; run = 0; postMessage({ event: 'spricht', id: number }) }
+    if (run >= 3) { speech = { id: ++number, parts: past, cut: 0, voiced: run, quiet: 0, sent: 0 }; past = []; run = 0; postMessage({ event: 'spricht', id: number }) }
     return
   }
   speech.parts.push(sound)
   if (talking) {
     speech.voiced++
+    if (speech.quiet) speech.passed = false
     speech.quiet = 0
     speech.verdict = speech.over = undefined
-    if (speech.asked) { speech.asked = false; postMessage({ event: 'weiter', id: speech.id }) }
   } else speech.quiet++
-  const still = seconds(speech.quiet), long = seconds(speech.parts.length) > rules.longest
-  if (!speech.asked && (still >= rules.pause || long)) {
-    if (seconds(speech.voiced) < rules.shortest) { if (still > rules.end) drop(); return }
-    speech.over ??= long ? 1 : await complete(join(speech.parts))
-    // Mitten im Satz lohnt das Verstehen noch nicht, meist geht es gleich weiter.
-    if (still < needed(speech) - 0.5 && speech.over < 0.1) return
-    speech.asked = true
-    const all = join(speech.parts), current = speech
-    postMessage({ event: 'vielleicht', id: speech.id, sound: all, tone: speech.over, still })
-    postMessage({ event: 'stimme', id: current.id, print: await imprint(all) })
+  const still = seconds(speech.quiet)
+  if (seconds(speech.voiced) < rules.shortest) { if (still > rules.end) drop(); return }
+  if (still >= rules.pause && !speech.passed) { speech.passed = true; await give(speech.parts.length - speech.quiet + 4) }
+  else if (talking && seconds(speech.parts.length - speech.sent) >= (speech.who === 'ich' ? rules.mineEvery : rules.every)) await give()
+  if (still >= rules.end) {
+    speech.over ??= await complete(join(speech.parts))
+    if (still >= needed(speech)) { postMessage({ event: 'fertig', id: speech.id, tone: speech.over, still }); drop() }
   }
-  if (speech?.asked && (still >= needed(speech) || long)) { postMessage({ event: 'fertig', id: speech.id }); drop() }
+}
+/** Orte zählen ab Beginn des Sprechens, damit sie auch nach einem Schnitt noch stimmen. */
+async function give(pause) {
+  const { id, cut, parts, voiced } = speech, sound = join(parts)
+  speech.sent = parts.length
+  postMessage({ event: 'stück', id, cut, length: parts.length, pause, sound, print: seconds(voiced) > 0.8 || pause ? await imprint(sound.slice(-6 * rate)) : undefined })
 }
 /** Eine Atempause beendet noch keinen Satz. Nur wenn Tonfall (Smart Turn) und Text beide „fertig“ sagen, geht es
- *  schnell. Beim Gegenüber darf die Pause länger sein: In dieser Zeit wird die Übersetzung ohnehin schon vorbereitet. */
-function needed({ over, verdict, who, parts }) {
-  if (seconds(parts.length) > rules.patient) return rules.late
+ *  schnell. Beim Gegenüber darf die Pause länger sein. */
+function needed({ over, verdict, who }) {
   if (over < 0.1) return rules.thinking
   if (!verdict) return rules.unknown
-  if (verdict === 'ganz' && over >= 0.6) return who === 'ich' ? rules.mine : rules.theirs
+  if (verdict === 'ganz' && over >= (who === 'ich' ? 0.5 : 0.8)) return who === 'ich' ? rules.mine : rules.theirs
   return verdict === 'ganz' || over >= 0.6 ? rules.torn : rules.openEnd
 }
 
@@ -98,9 +99,11 @@ let queue = loading
 const work = {
   hear: ({ sound }) => hear(sound),
   // Nach dem Verstehen: Klingt der Satz vollständig oder geht er wohl weiter?
-  verdict: ({ id, verdict, who }) => { if (speech?.id === id && speech.asked) Object.assign(speech, { verdict, who }) },
+  verdict: ({ id, verdict, who }) => { if (speech?.id === id) { speech.who = who; if (speech.passed) speech.verdict = verdict } },
+  // Bis hierhin ist alles übersetzt.
+  cut: ({ id, at }) => { if (speech?.id === id && at > speech.cut) { const n = at - speech.cut; speech.parts.splice(0, n); speech.cut = at; speech.sent = Math.max(0, speech.sent - n) } },
   // Solange das iPhone selbst laut spricht, nicht zuhören.
-  deaf: ({ on }) => { deaf = on; if (on) { if (speech) postMessage({ event: 'weiter', id: speech.id }); speech = null; past = []; run = 0 } else fresh() },
+  deaf: ({ on }) => { deaf = on; if (on) { if (speech) postMessage({ event: 'fertig', id: speech.id, tone: 0, still: 0 }); speech = null; past = []; run = 0 } else fresh() },
   // Beim Vorlesen nur melden, ob gerade gesprochen wird.
   read: ({ on }) => { reading = on; speech = null; past = []; run = 0; fresh() },
   imprint: async ({ sound, id }) => postMessage({ event: 'stimme', id, print: await imprint(sound) }),
