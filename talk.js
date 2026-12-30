@@ -39,7 +39,7 @@ export class Talk {
 
   // --- Meldungen vom Gehör ---
   spricht({ id }) {
-    this.turns.set(id, { id, held: [], first: performance.now() })
+    this.turns.set(id, { id, held: [], rests: new Map(), first: performance.now() })
     if (!this.playing) this.say('Ich höre zu', 'Jemand spricht …', 'hören')
   }
   /** Nur das neueste Stück zählt. Es enthält alles davor, was noch nicht übersetzt ist. */
@@ -53,7 +53,7 @@ export class Talk {
     if (piece.pause && this.counter) Atomics.add(this.counter, 0, 1)
     this.pump()
   }
-  weiter({ id, still }) { this.turns.get(id)?.stream?.resumed(still) }
+  weiter({ id, at, still, tone }) { const turn = this.turns.get(id); if (turn) { turn.rests.set(at, { still, tone }); turn.stream?.resumed(turn.rests, turn.cut ?? turn.base) } }
   tonfall({ id, length, tone }) { const turn = this.turns.get(id); if (turn) turn.tone = { length, tone } }
   fertig({ id, tone, still }) { const turn = this.turns.get(id); if (turn) { turn.end = { tone, at: performance.now() - still * 1000 }; this.pump() } }
   fehler({ text }) { log(`Gehör: ${text}`) }
@@ -84,6 +84,21 @@ export class Talk {
     if (who === 'ich') this.sound.arm()?.catch(() => {})
   }
 
+  /** Nach einer deutlichen Pause hinter einem fertigen Satz zuerst nur das Neue verstehen. Das geht schnell und zeigt, ob
+   *  wirklich ein neuer Satz begonnen hat. Der ganze Ton würde hier meist nur noch einmal den alten Satz ergeben. */
+  async compare(turn, piece, sound) {
+    const gap = turn.who === 'partner' && turn.stream?.gap
+    if (!gap) return false
+    // Die Stille abziehen: Vom Neuen muss knapp eine Sekunde da sein.
+    const after = sound.subarray(gap.at * 512), fresh = after.length / 16000 - gap.still
+    if (fresh < 0.75) return !piece.pause
+    const next = await this.engine('recognize', after, this.route(turn.who)[0], piece.pause || !this.counter ? undefined : Atomics.load(this.counter, 0))
+    if (next.stale) return true
+    // Bleibt es lange unklar, entscheidet wieder der ganze Ton.
+    if (fresh > 2.5) gap.open = true
+    return turn.stream.follow(gap, next.text.split(/\s+/).filter(Boolean))
+  }
+
   async understand(turn, piece) {
     // Seit dem Abschicken wurde schon geschnitten: Den erledigten Anfang weglassen.
     const gone = (turn.cut ?? 0) - piece.cut, sound = gone > 0 ? piece.sound.subarray(gone * 512) : piece.sound
@@ -94,6 +109,7 @@ export class Talk {
       const who = this.people.sure(turn.alike)
       if (who && who !== turn.who) { turn.who = who; turn.stream = null; turn.sure = true; turn.why = 'Stimme'; this.announce(turn) }
     }
+    if (await this.compare(turn, piece, sound)) return
     let heard
     const loudness = Math.sqrt(sound.reduce((sum, x) => sum + x * x, 0) / sound.length)
     if (turn.who) heard = await this.engine('recognize', sound, this.route(turn.who)[0], piece.pause || !this.counter ? undefined : Atomics.load(this.counter, 0))
@@ -120,7 +136,7 @@ export class Talk {
     turn.stream ??= new Stream(language, (text, at) => this.sentence(turn, text, at && turn.first + (turn.base + at - 14) * 32), at => { turn.cut = turn.base + at; this.ears.postMessage({ do: 'cut', id: turn.id, at: turn.cut }) })
     turn.base = base
     turn.heardAt = begin
-    turn.stream.heard(heard.text, { length: piece.cut + piece.length - base, seconds, pause: piece.pause && piece.cut + piece.pause - base })
+    turn.stream.heard(heard.text, { length: piece.cut + piece.length - base, seconds, pause: piece.pause && piece.cut + piece.pause - base, rests: turn.rests, base })
     // Nur in einer Pause oder wenn schon das nächste Wort da ist. Sonst rechnet die Stimme ständig für den Papierkorb.
     if (turn.who === 'partner' && (piece.pause || turn.stream.maybe)) this.foresee(turn.stream.guess)
     // Wer mitten im Satz lange Luft holt, bekommt für den Rest des Gesprächs mehr Zeit.

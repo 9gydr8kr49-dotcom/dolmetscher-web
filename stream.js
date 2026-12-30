@@ -1,6 +1,6 @@
 // Versteht laufend mit, während noch gesprochen wird. Ein Satz ist zu Ende, wenn der Text danach weitergeht, nicht erst
 // bei einer Sprechpause. Jeder Durchgang hört alles, was noch nicht übersetzt ist, und berichtigt so die Wörter davor.
-import { isOpen, isBare } from './open.js'
+import { isOpen, isBare, isList, goesOn } from './open.js'
 
 const plain = word => word.toLowerCase().replace(/[^\p{L}\p{N}']/gu, '')
 const same = (a, b) => a.length === b.length && a.every((w, i) => plain(w) === plain(b[i]))
@@ -35,17 +35,20 @@ export class Stream {
   constructor(language, use, cut) { Object.assign(this, { language, use, cut }) }
 
   /** `length` und `pause` in Blöcken seit dem letzten Schnitt; `pause` ist der Beginn der Stille, falls gerade eine ist. */
-  heard(text, { length, seconds, pause }) {
+  heard(text, { length, seconds, pause, rests, base }) {
     const all = overlap(text.split(/\s+/).filter(Boolean), this.tail, this.exact ? 2 : 1)
     const words = this.left = rest(all, this.said)
     if (pause) this.pauses.push({ at: pause, words: all })
+    if (rests) this.resumed(rests, base)
     this.passes = [...(this.passes ?? []), { at: length, count: all.length }].slice(-12)
     // Gesprochen wird nur ein ganzer Satz. Beim Mithören endet er erst, wenn der Text danach weitergeht und das auch der
     // Durchgang davor so verstand, oder wenn schon mehrere Wörter folgen. Ein Komma oder eine Atempause genügt nie.
-    const old = this.before, again = end => old.length > end && ends(old[end - 1]) && same(old.slice(0, end), words.slice(0, end))
+    const old = this.before, again = end => old.length > end && ends(old[end - 1]) && same(old.slice(Math.max(0, end - 4), end), words.slice(Math.max(0, end - 4), end))
+    // Nach einer deutlichen Pause genau an dieser Stelle zeigen schon zwei neue Wörter, dass der Punkt stimmt.
+    const rested = end => this.pauses.some(p => p.still >= 0.8 && p.words.length === all.length - words.length + end)
     let end = 0, maybe = 0
-    for (let i = 0; i < words.length - 1; i++) if (ends(words[i]) && !isOpen(this.whole(words.slice(0, i + 1)), this.language) && (i > 1 || /^["“„¿¡]?[\p{Lu}\p{N}]/u.test(words[i + 1]))) {
-      if (words.length - i - 1 >= rules.enough || again(i + 1)) end = i + 1
+    for (let i = 0; i < words.length - 1; i++) if (ends(words[i]) && !isList(words.slice(0, i + 1), words[i + 1]) && !isOpen(this.whole(words.slice(0, i + 1)), this.language) && (i > 1 || /^["“„¿¡]?[\p{Lu}\p{N}]/u.test(words[i + 1]))) {
+      if (words.length - i - 1 >= (rested(i + 1) ? 2 : rules.enough) || again(i + 1)) end = i + 1
       else maybe ||= i + 1
     }
     this.maybe = end ? 0 : maybe
@@ -65,8 +68,30 @@ export class Stream {
   }
 
   /** Nach so viel Stille ging es weiter. Lag die Pause mitten im Satz, zeigt sie, wie lange diese Person Luft holt. */
-  resumed(still) { const last = this.pauses.at(-1); if (last) last.still = still }
+  /** `rests`: Ort im Ton, Dauer und Tonfall der Pausen, `base` ist der Ort, ab dem dieser Strom zählt. */
+  resumed(rests, base) { for (const p of this.pauses) Object.assign(p, rests.get(base + p.at)) }
   breath({ still }) { if (still) this.longest = Math.max(this.longest ?? 0, still) }
+
+  /** Nach einem fertigen Satz schreibt die Erkennung oft sekundenlang nicht weiter, obwohl schon der nächste gesprochen
+   *  wird. Ging es nach einer deutlichen Pause weiter, zählt deshalb auch, was ab dort getrennt zu verstehen ist. */
+  get gap() {
+    const text = this.left
+    if (!text.length || !ends(text.at(-1)) || isOpen(this.whole(text), this.language)) return
+    // Kleine Pausen danach liegen schon im neuen Satz.
+    const last = this.pauses.findLast(p => p.still >= Math.max(0.5, (this.longest ?? 0) - 0.1))
+    if (!last || !(last.tone >= 0.9) || last.open || !same(last.words.slice(-text.length), text)) return
+    return last
+  }
+  /** `next`: die ersten Wörter nach der Pause. Ist es ein neuer Satz, gilt der davor als beendet. */
+  follow(last, next) {
+    if (next.length < 2) return false
+    if (goesOn(this.left, next, this.language)) { last.open = true; return false }
+    this.use(this.whole(this.left), last.at)
+    const tail = this.left.slice(-4)
+    this.cut(last.at)
+    Object.assign(this, { kept: [], said: [], tail, before: [], pauses: [], left: next, passes: [], exact: true, maybe: 0 })
+    return true
+  }
 
   whole(words) { return [...this.kept, ...words].join(' ') }
 
@@ -103,7 +128,7 @@ export class Stream {
     if (!(at > 0)) { this.said = said; return }
     this.cut(at)
     this.said = []; this.tail = tail; this.passes = []; this.before = this.left
-    this.pauses = this.pauses.filter(p => p.at > at).map(p => ({ at: p.at - at, words: p.words.slice(done) }))
+    this.pauses = this.pauses.filter(p => p.at > at).map(p => ({ ...p, at: p.at - at, words: p.words.slice(done) }))
   }
 
   /** Satzende schon in einer kleinen Pause. */

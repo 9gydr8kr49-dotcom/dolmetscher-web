@@ -60,7 +60,7 @@ async function hear(sound) {
   if (talking) {
     speech.voiced++
     if (speech.quiet) speech.passed = speech.twice = false
-    if (seconds(speech.quiet) >= 0.4) postMessage({ event: 'weiter', id: speech.id, still: seconds(speech.quiet) })
+    if (seconds(speech.quiet) >= 0.4) postMessage({ event: 'weiter', id: speech.id, at: speech.cut + speech.parts.length - 1 - speech.quiet + 4, still: seconds(speech.quiet), tone: speech.over })
     speech.quiet = 0
     speech.verdict = speech.over = undefined; speech.late = false
   } else speech.quiet++
