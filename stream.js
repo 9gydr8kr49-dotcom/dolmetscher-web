@@ -52,27 +52,33 @@ export class Stream {
     this.before = words
     if (!end) {
       // So lange Sätze gibt es kaum. Mehr Ton auf einmal versteht das Modell nicht zuverlässig.
-      if (seconds > rules.limit || this.kept.length > 70) this.flush(length)
+      if (seconds > rules.limit || this.kept.length > 45) this.flush(length)
       else if (seconds > rules.keep) this.settle(all, words, length)
       return
     }
     const done = all.length - words.length + end
+    this.pauses.filter(p => p.words.length > all.length - words.length && p.words.length < done).forEach(p => this.breath(p))
     this.use(this.whole(words.slice(0, end)), this.place(done, length, all.length))
     this.kept = []
     this.left = words.slice(end)
     this.shorten(all, done, length, seconds)
   }
 
+  /** Nach so viel Stille ging es weiter. Lag die Pause mitten im Satz, zeigt sie, wie lange diese Person Luft holt. */
+  resumed(still) { const last = this.pauses.at(-1); if (last) last.still = still }
+  breath({ still }) { if (still) this.longest = Math.max(this.longest ?? 0, still) }
+
   whole(words) { return [...this.kept, ...words].join(' ') }
 
   /** Mitten in einem langen Satz den Ton bis zu einer Atempause weglegen, sonst dauert jeder Durchgang immer länger. */
   settle(all, words, length) {
     const gone = all.length - words.length
-    const pause = this.pauses.findLast(p => p.at < length - 40 && p.words.length >= gone + 4 && p.words.length < all.length && same(p.words, all.slice(0, p.words.length)))
+    // Nie an einem Satzende: Dort wird gleich übersetzt, und der Punkt darf nicht verloren gehen.
+    const pause = this.pauses.findLast(p => !ends(all[p.words.length - 1] ?? '') && p.at < length - 40 && p.words.length >= gone + 4 && p.words.length < all.length && same(p.words, all.slice(0, p.words.length)))
     if (!pause) return
     const done = pause.words.length, part = words.slice(0, done - gone)
-    part.push(part.pop().replace(/[.!?]+$/, ''))
     this.kept.push(...part)
+    this.breath(pause)
     this.left = words.slice(done - gone)
     this.shorten(all, done, length, 0)
   }

@@ -9,7 +9,7 @@ import { createSmartTurnFeatureExtractor } from './vendor/turn-features.js'
 ort.env.wasm.wasmPaths = new URL('./vendor/', import.meta.url).href
 ort.env.wasm.numThreads = 1
 const block = 512, rate = 16000, seconds = blocks => blocks * block / rate
-const rules = { lead: 0.35, pause: 0.16, twice: 0.6, every: 0.4, first: 1, mineEvery: 5, end: 0.35, mine: 0.6, torn: 1.4, unsure: 2, openEnd: 3.5, thinking: 2.5, unknown: 1.4, shortest: 0.3 }
+const rules = { lead: 0.35, pause: 0.16, twice: 0.6, every: 0.4, first: 1, mineEvery: 5, end: 0.35, whole: 1.3, torn: 1.6, unsure: 2, openEnd: 3.5, thinking: 2.5, shortest: 0.3 }
 
 const tone = createSmartTurnFeatureExtractor()
 let vad, print, turn, h, c
@@ -60,6 +60,7 @@ async function hear(sound) {
   if (talking) {
     speech.voiced++
     if (speech.quiet) speech.passed = speech.twice = false
+    if (seconds(speech.quiet) >= 0.4) postMessage({ event: 'weiter', id: speech.id, still: seconds(speech.quiet) })
     speech.quiet = 0
     speech.verdict = speech.over = undefined; speech.late = false
   } else speech.quiet++
@@ -83,15 +84,14 @@ async function give(pause) {
   // Der Tonfall kommt nach, während der Text schon entsteht.
   if (pause && speech.who !== 'ich') postMessage({ event: 'tonfall', id, length: parts.length, tone: speech.over = await complete(sound) })
 }
-/** Eine Atempause beendet noch keinen Satz. Nur wenn Tonfall (Smart Turn) und Text beide „fertig“ sagen, geht es
- *  schnell. Beim Gegenüber darf die Pause länger sein. */
-function needed({ over, verdict, who }) {
+/** So lange muss es still sein, bis ein Satz als beendet gilt. Tonfall und Text allein genügen nie: „Ich gehe am Strand
+ *  entlang“ klingt fertig, und nach dem Luftholen kommt „bevor ich zur Arbeit gehe“. Wer mitten im Satz lange Pausen
+ *  macht, bekommt mehr Zeit (`patience`). */
+function needed(speech) { return Math.max(silence(speech), speech.patience ?? 0) }
+function silence({ over, verdict }) {
   if (over < 0.1) return rules.thinking
-  if (!verdict) return rules.unknown
-  // An echten Aufnahmen gemessen: Rednerpausen mitten im Satz kommen bis 0,91, wirkliche Satzenden meist auf 0,97.
-  if (verdict === 'ganz' && over >= 0.95 && who !== 'ich') return rules.end
-  if (verdict === 'ganz' && over >= 0.8 && who === 'ich') return rules.mine
-  if (verdict === 'ganz') return rules.torn
+  if (!verdict) return rules.torn
+  if (verdict === 'ganz') return over >= 0.8 ? rules.whole : rules.torn
   return over >= 0.95 || verdict === 'ohne Punkt' ? rules.unsure : rules.openEnd // Der Text klingt offen, die Stimme aber fertig: meist nur ein falsch gehörtes Komma.
 }
 
@@ -107,7 +107,7 @@ let queue = loading
 const work = {
   hear: ({ sound }) => hear(sound),
   // Nach dem Verstehen: Klingt der Satz vollständig oder geht er wohl weiter?
-  verdict: ({ id, verdict, who, sure }) => { if (speech?.id === id) { speech.who = who; speech.sure = sure; if (speech.passed) speech.verdict = verdict } },
+  verdict: ({ id, verdict, who, sure, patience }) => { if (speech?.id === id) { speech.patience = patience; speech.who = who; speech.sure = sure; if (speech.passed) speech.verdict = verdict } },
   // Bis hierhin ist alles übersetzt.
   cut: ({ id, at }) => { if (speech?.id === id && at > speech.cut) { const n = at - speech.cut; speech.parts.splice(0, n); speech.flags.splice(0, n); speech.voiced = speech.flags.filter(Boolean).length; speech.cut = at; speech.sent = Math.max(0, speech.sent - n) } },
   // Solange das iPhone selbst laut spricht, nicht zuhören.

@@ -8,9 +8,9 @@ import { log, copyLog, lastLines } from './log.js'
 import { background } from './background.js'
 
 const wait = seconds => new Promise(done => setTimeout(done, seconds * 1000))
-const version = 'Prototyp 13'
+const version = 'Prototyp 14'
 const mine = `stimme-${partner.code}`
-let engine, whisper, ears, sound, talk, people, meter, computing = false
+let engine, whisper, ears, sound, talk, people, meter, guard, computing = false
 
 /** Führt eine Aufgabe aus und zeigt einen Fehler verständlich an, mit einem Knopf, der weiterhilft. */
 const act = action => () => Promise.resolve(action()).catch(fail)
@@ -33,6 +33,7 @@ function fail(error) {
 /** Mikrofon und Ton freigeben. */
 function quiet() {
   clearInterval(meter)
+  clearInterval(guard)
   talk?.stop()
   talk = null
   sound?.close()
@@ -71,7 +72,7 @@ async function load(first) {
 
 /** Nur das Gehör. Mehr braucht es zum Einrichten nicht, das spart viel Speicher. */
 async function prepareEars() {
-  ears = new Worker('ears.js?19&mb=256', { type: 'module' })
+  ears = new Worker('ears.js?20&mb=256', { type: 'module' })
   await new Promise((done, fail) => {
     ears.onmessage = ({ data }) => data.event === 'bereit' ? done() : fail(new Error(data.text))
     ears.onerror = event => fail(new Error(event.message || 'Gehör gestoppt'))
@@ -317,6 +318,8 @@ async function start(alone = false) {
     return show({ title: 'Keine AirPods verbunden', detail: 'Mit AirPods hörst du die Übersetzung, während dein Gegenüber spricht. Ohne sie spricht das iPhone laut, erst nach zwei Sekunden Stille. Währenddessen hört es nicht zu.', orb: 'warnung', main: ['Noch einmal suchen', act(start)], more: ['Ohne AirPods starten', act(() => start(true))] })
   }
   await sound.route(sound.ear)
+  sound.alive = performance.now()
+  guard = setInterval(() => sound.watch(), 500)
   $('list').replaceChildren()
   talk = new Talk({ engine, whisper, ears, sound, people, partner, leave: () => { quiet(); home() } })
 }

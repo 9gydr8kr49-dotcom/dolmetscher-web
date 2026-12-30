@@ -1,5 +1,7 @@
 // Mikrofon, Ausgänge und Abspielen. Safari kennt für die ganze Seite nur einen Ausgang, deshalb wird umgeschaltet:
 // im Ruhezustand die AirPods, für das Gegenüber der Lautsprecher des iPhones.
+import { log } from './log.js'
+
 const wait = seconds => new Promise(done => setTimeout(done, seconds * 1000))
 
 function clip(seconds) {
@@ -94,6 +96,7 @@ export class Sound {
       let sum = 0
       for (const x of sound) sum += x * x
       this.loudness = Math.sqrt(sum / sound.length)
+      if (sum > 0) this.alive = performance.now()
       this.onsound(sound)
     })
   }
@@ -103,6 +106,27 @@ export class Sound {
     for (let i = 0; i < 38; i++) { if (this.loudness > 0) return 'gut'; await wait(0.04) }
     const track = this.stream.getAudioTracks()[0]
     return `nichts (${this.context.state}, ${this.blocks} Blöcke, ${track.readyState}${track.muted ? ', stumm geschaltet' : ''}${this.broken ? ', Umrechner gestoppt' : ''})`
+  }
+
+  /** Schaltet das iPhone das Mikrofon mitten im Gespräch stumm, kommt nur noch genau null an. Dann neu öffnen. */
+  async watch() {
+    if (this.closed || this.reviving || performance.now() - this.alive < 2500) return
+    this.reviving = true
+    const track = this.stream.getAudioTracks()[0], since = performance.now()
+    log(`Mikrofon liefert nichts mehr (${this.context.state}, ${track.readyState}${track.muted ? ', stumm geschaltet' : ''}), wird neu geöffnet`)
+    try {
+      await this.awake()
+      const { deviceId } = track.getSettings()
+      await this.microphone({ ...(deviceId && { deviceId: { exact: deviceId } }), echoCancellation: false, noiseSuppression: false, autoGainControl: false })
+      if (this.closed) return this.stream.getTracks().forEach(t => t.stop())
+      this.nodes.forEach(node => { node.port.onmessage = null })
+      this.nodes.clear()
+      this.listen()
+      log(`Mikrofon neu geöffnet: ${await this.check()}, ${Math.round(performance.now() - since)} ms`)
+    } catch (error) { log(`Mikrofon ließ sich nicht neu öffnen: ${error.message}`) }
+    // Klappt es nicht gleich, in einigen Sekunden noch einmal.
+    this.alive = Math.max(this.alive, performance.now())
+    this.reviving = false
   }
 
   /** Hört zusätzlich mit einer anderen Abtastrate mit. Gibt eine Funktion zum Beenden zurück. */

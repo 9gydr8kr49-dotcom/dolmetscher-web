@@ -16,6 +16,8 @@ export class Talk {
   running = true
   /** So viele Übersetzungen fürs Ohr entstehen gerade, und so schnell war die letzte (1 = Echtzeit). */
   making = 0
+  /** Längste Atempause mitten im Satz, je Person. */
+  breaths = {}
   pace = 1.5
 
   constructor(parts) {
@@ -51,6 +53,7 @@ export class Talk {
     if (piece.pause && this.counter) Atomics.add(this.counter, 0, 1)
     this.pump()
   }
+  weiter({ id, still }) { this.turns.get(id)?.stream?.resumed(still) }
   tonfall({ id, length, tone }) { const turn = this.turns.get(id); if (turn) turn.tone = { length, tone } }
   fertig({ id, tone, still }) { const turn = this.turns.get(id); if (turn) { turn.end = { tone, at: performance.now() - still * 1000 }; this.pump() } }
   fehler({ text }) { log(`Gehör: ${text}`) }
@@ -120,7 +123,16 @@ export class Talk {
     turn.stream.heard(heard.text, { length: piece.cut + piece.length - base, seconds, pause: piece.pause && piece.cut + piece.pause - base })
     // Nur in einer Pause oder wenn schon das nächste Wort da ist. Sonst rechnet die Stimme ständig für den Papierkorb.
     if (turn.who === 'partner' && (piece.pause || turn.stream.maybe)) this.foresee(turn.stream.guess)
-    this.ears.postMessage({ do: 'verdict', id: turn.id, verdict: turn.stream.verdict, who: turn.who, sure: turn.sure })
+    // Wer mitten im Satz lange Luft holt, bekommt für den Rest des Gesprächs mehr Zeit.
+    if (turn.stream.longest) this.breaths[turn.who] = Math.max(this.breaths[turn.who] ?? 0, turn.stream.longest)
+    const patience = this.breaths[turn.who] ? Math.min(2.6, this.breaths[turn.who] + 0.4) : 0, waiting = turn.stream.whole(turn.stream.left)
+    this.ears.postMessage({ do: 'verdict', id: turn.id, verdict: turn.stream.verdict, who: turn.who, sure: turn.sure, patience })
+    // Zeigen, dass weiter zugehört wird. Ins Protokoll kommen nur Zahlen.
+    if (!this.playing && waiting) this.say(turn.who === 'ich' ? 'Du sprichst' : 'Dein Gegenüber spricht', `… ${waiting.split(' ').slice(-9).join(' ')}`, turn.who)
+    if (performance.now() - (turn.noted ?? turn.first) > 5000) {
+      turn.noted = performance.now()
+      log(`${turn.who} redet seit ${((turn.noted - turn.first) / 1000).toFixed(0)} s, ${waiting ? waiting.split(' ').length : 0} Wörter warten auf das Satzende (${turn.stream.verdict}), Geduld ${patience.toFixed(1)} s`)
+    }
   }
   /** Mein Gegenüber höre ich sofort, Satz für Satz. Was ich sage, kommt erst, wenn ich fertig bin: Solange das iPhone
    *  laut spricht, kann es nicht zuhören. */
@@ -230,7 +242,7 @@ export class Talk {
     if (faster) out(new Float32Array(0), true)
     if (loud) await sound.silence()
     clearInterval(watch)
-    log(`${job.who} (ich ${turn.alike?.me.toFixed(2)}, Gegenüber ${turn.alike?.partner.toFixed(2)}, ${turn.why}), ${job.text.split(/\s+/).length} Wörter, ${job.end ? `Pause ${Math.round(job.closed - job.over)}, Tonfall ${job.end.tone.toFixed(2)}` : 'mitten im Reden'}, Durchgang bis ${Math.round(turn.took)}, Übersetzung ${job.moved}, Umschalten ${switched}, Ton nach ${Math.round(first - job.over)} ms, ${speed.toFixed(1)}-fach, Vorrat ${sound.ahead().toFixed(1)} s${loud ? `, Mikrofon ${(20 * Math.log10((peak + 1e-5) / (before + 1e-5))).toFixed(0)} dB lauter` : ''}, ${sound.context.state}`)
+    log(`${job.who} (ich ${turn.alike?.me.toFixed(2)}, Gegenüber ${turn.alike?.partner.toFixed(2)}, ${turn.why}), ${job.text.split(/\s+/).length} Wörter, ${job.end ? `Pause ${Math.round(job.closed - job.over)}, Tonfall ${job.end.tone?.toFixed(2)}` : 'mitten im Reden'}, Durchgang bis ${Math.round(turn.took)}, Übersetzung ${job.moved}, Umschalten ${switched}, Ton nach ${Math.round(first - job.over)} ms, ${speed.toFixed(1)}-fach, Vorrat ${sound.ahead().toFixed(1)} s${loud ? `, Mikrofon ${(20 * Math.log10((peak + 1e-5) / (before + 1e-5))).toFixed(0)} dB lauter` : ''}, ${sound.context.state}`)
     if (!this.running) return
     if (loud) {
       await wait(0.15)

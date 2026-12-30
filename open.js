@@ -25,7 +25,9 @@ export function isOpen(text, language, silent = false) {
   // Die Erkennung setzt nur dann ein Satzzeichen, wenn der Satz für sie zu Ende ist.
   if (/\.\.\.$/.test(text) || !/[.!?]$/.test(text)) return true
   const first = text.toLowerCase().match(/[\p{L}']+/gu) ?? [], at = /^(und|aber|also|and|but|so|y|pero)$/.test(first[0]) ? 1 : 0
-  if (!/\?$/.test(text) && !/[,;:]/.test(text) && first.length < 12 && (starts[language]?.has(first[at]) || !silent && maybe[language]?.has(first[at]))) return true
+  // Ein einzelnes Kürzel ist noch kein Satz, auch wenn die Erkennung einen Punkt setzt.
+  if (!silent && first.length < 3 && /(^|\s)\p{Lu}{2,}[.?!]$/u.test(text)) return true
+  if ((!/\?$/.test(text) || /^(if|wenn|falls|si)$/.test(first[at])) && !/[,;:]/.test(text) && first.length < 12 && (starts[language]?.has(first[at]) || !silent && maybe[language]?.has(first[at]))) return true
   return !!sets[language]?.has(text.toLowerCase().match(/\p{L}+(?=\P{L}*$)/u)?.[0])
 }
 
