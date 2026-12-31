@@ -40,13 +40,24 @@ export async function loadVoice(ort, language, progress, options = {}) {
       let first, seconds = 0, silent = 0
       const words = text.split(/\s+/).length, seed = engine.options.seed
       const make = give => engine.generate(text, 'ich', { maxFrames: 25 + 10 * words, firstChunkFrames: 2, deliveryFrames: 6, onChunk: give })
-      const give = sound => { first ??= Math.round(performance.now() - begin); seconds += sound.length / 24000; onsound(sound) }
+      const send = sound => { first ??= Math.round(performance.now() - begin); seconds += sound.length / 24000; onsound(sound) }
+      // Selten hängt die Stimme nach dem letzten Wort sekundenlang Stille an. So lange hört das iPhone nicht zu. Stille geht
+      // deshalb erst hinaus, wenn danach noch etwas kommt.
+      let rest = [], over = false
+      const give = sound => {
+        if (over) return
+        if (voiced([sound]) >= 0.02) { rest.forEach(send); rest = []; return send(sound) }
+        rest.push(sound.slice())
+        if (rest.reduce((sum, p) => sum + p.length, 0) > 24000 * 0.9 && first !== undefined) { over = true; engine.stop() }
+      }
+      const finish = () => { if (rest.length) send(rest[0].subarray(0, 24000 * 0.3)); rest = [] }
       // Selten bricht die Stimme nach ein, zwei Silben ab. Dann mit anderem Startwert noch einmal, sonst fehlt der Satz.
       const least = text.length * 0.03
       if (words > 4) {
         for (const other of [seed, seed + 3, seed + 10]) {
           const before = seconds
           let held = [], length = 0, mute = false
+          rest = []; over = false
           engine.options.seed = other
           stopped = false
           await make(sound => {
@@ -80,6 +91,7 @@ export async function loadVoice(ort, language, progress, options = {}) {
         engine.options.seed = seed
         if (!sent) best.forEach(give)
       }
+      finish()
       return { first, seconds, silent, speed: seconds * 1000 / (performance.now() - begin) }
     },
   }
