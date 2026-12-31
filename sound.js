@@ -166,7 +166,7 @@ export class Sound {
   /** Schaltet das iPhone das Mikrofon mitten im Gespräch stumm, kommt nur noch genau null an. Dann neu öffnen. */
   watch() {
     this.jump()
-    if (performance.now() - this.alive < 1500) return
+    if (performance.now() - this.alive < 2000) return
     const track = this.stream.getAudioTracks()[0]
     return this.revive(`Mikrofon liefert nichts mehr (${this.context.state}, ${track.readyState}${track.muted ? ', stumm geschaltet' : ''})`)
   }
