@@ -17,7 +17,7 @@ const page = {
   click: async s => button(s).click(), isVisible: async s => !!button(s),
   selectOption: async (s, value) => { const e = inside().document.querySelector(s); e.value = value; e.dispatchEvent(new (inside().Event)('change', { bubbles: true })) },
 }
-const names = ['probe', 'lang', ...Array.from({ length: 12 }, (_, i) => `ich${i}`), ...Array.from({ length: 6 }, (_, i) => `hart${i}`), ...Array.from({ length: 9 }, (_, i) => `es${i + 1}`), ...Array.from({ length: 11 }, (_, i) => `en${i + 1}`)]
+const names = ['probe', 'lang', 'denk0', 'denk1', 'denk2', ...Array.from({ length: 12 }, (_, i) => `ich${i}`), ...Array.from({ length: 6 }, (_, i) => `hart${i}`), ...Array.from({ length: 9 }, (_, i) => `es${i + 1}`), ...Array.from({ length: 11 }, (_, i) => `en${i + 1}`)]
 ;(async () => {
   const clips = {}
   await Promise.all(names.map(async n => { const b = new Uint8Array(await (await fetch(`/pruefung/clips/${n}.raw`)).arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768)); clips[n] = btoa(s) }))

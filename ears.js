@@ -31,6 +31,23 @@ async function imprint(sound) {
 }
 
 const join = parts => { const all = new Float32Array(parts.length * block); parts.forEach((p, i) => all.set(p, i * block)); return all }
+/** Alles bisher Gesprochene. Wechselte mitten darin das Mikrofon, ist der Rest plötzlich viel leiser: Dann wird er so weit
+ *  angehoben, dass beide Teile gleich laut sind. */
+function spoken(speech) {
+  const { parts, flags, cut, jump } = speech
+  let at = jump - cut
+  if (!(at > 0) || at >= parts.length) return join(parts)
+  const power = part => { let sum = 0; for (const x of part) sum += x * x; return sum / block }
+  const level = (from, to) => { let sum = 0, count = 0; for (let i = from; i < to; i++) if (flags[i]) { sum += power(parts[i]); count++ } return count > 4 ? Math.sqrt(sum / count) : 0 }
+  const before = level(0, at), after = level(at + delay, parts.length)
+  if (!before || !after) return join(parts)
+  // Die Meldung kommt manchmal vor dem letzten Ton des alten Mikrofons an. Der bleibt, wie er ist.
+  for (let i = Math.min(parts.length, at + delay) - 1; i >= at; i--) if (Math.sqrt(power(parts[i])) > after * 4) { at = i + 1; break }
+  const lift = Math.min(40, Math.max(0.05, before / after))
+  return join(parts.map((p, i) => i < at ? p : p.map(x => x * lift)))
+}
+/** So viele Blöcke lang kann nach der Meldung noch Ton vom alten Mikrofon kommen. */
+const delay = 12
 /** Gezählt in Blöcken: jetzt, und wann zuletzt ein Satz zu Ende war. */
 let clock = 0, ended = -1e4
 let past = [], speech = null, deaf = false, reading = false, number = 0
@@ -38,11 +55,12 @@ let past = [], speech = null, deaf = false, reading = false, number = 0
 /** Das Mikrofon des iPhones ist ohne Aufbereitung sehr leise. Der Lauteste der letzten Sekunden gibt das Maß vor.
  *  Ist niemand mehr dran, sinkt es schnell: Wer leiser spricht als die Person davor, wäre sonst lange nicht zu hören.
  *  In den Atempausen eines Satzes bleibt es, sonst klingt Rauschen dort wie Sprache. */
-let top = 0.03
+let top = 0.03, floor = 0.01, settle = 0
 function louder(sound) {
   let peak = 0
   for (const x of sound) peak = Math.max(peak, Math.abs(x))
-  top = Math.max(0.01, peak, top * (speech || reading ? 0.997 : 0.98))
+  top = Math.max(floor, peak, top * (settle > 0 ? 0.88 : speech || reading ? 0.997 : 0.98))
+  settle--
   return sound.map(x => x * 0.5 / top)
 }
 
@@ -90,7 +108,7 @@ async function hear(sound) {
 }
 /** Orte zählen ab Beginn des Sprechens, damit sie auch nach einem Schnitt noch stimmen. */
 async function give(pause) {
-  const { id, cut, parts, voiced } = speech, sound = join(parts)
+  const { id, cut, parts, voiced } = speech, sound = spoken(speech)
   speech.sent = parts.length
   postMessage({ event: 'stück', id, cut, length: parts.length, pause, sound, print: !speech.sure && (seconds(voiced) > 0.8 || pause) ? await imprint(sound.slice(-6 * rate)) : undefined })
 }
@@ -112,7 +130,7 @@ function silence({ over, verdict }) {
 
 /** Wie wahrscheinlich ist der Satz am Tonfall zu Ende? Zählt die letzten acht Sekunden. */
 async function foresee(speech) {
-  const { ahead, brief } = await ending(join(speech.parts), speech.quiet, speech), mix = (old, now) => old === undefined ? now : (old + now) / 2
+  const { ahead, brief } = await ending(spoken(speech), speech.quiet, speech), mix = (old, now) => old === undefined ? now : (old + now) / 2
   speech.ahead = mix(speech.ahead, ahead)
   speech.brief = mix(speech.brief, brief)
 }
@@ -154,6 +172,8 @@ const work = {
   cut: ({ id, at }) => { if (speech?.id === id && at > speech.cut) { const n = at - speech.cut; speech.parts.splice(0, n); speech.flags.splice(0, n); speech.voiced = speech.flags.filter(Boolean).length; speech.cut = at; speech.sent = Math.max(0, speech.sent - n) } },
   // Solange das iPhone selbst laut spricht, nicht zuhören.
   deaf: ({ on }) => { deaf = on; if (on) { if (speech) postMessage({ event: 'fertig', id: speech.id, tone: 0, still: 0 }); speech = null; past = []; run = 0 } else { ended = -1e4; fresh() } },
+  // Safari hat das Mikrofon gewechselt. Ab hier gilt eine andere Lautstärke, die alte würde Leises verschlucken.
+  jump: ({ foreign }) => { top = floor = foreign ? 0.003 : 0.01; settle = 40; if (speech) speech.jump = speech.cut + speech.parts.length },
   // Beim Vorlesen nur melden, ob gerade gesprochen wird.
   read: ({ on }) => { reading = on; speech = null; past = []; run = 0; fresh() },
   imprint: async ({ sound, id }) => postMessage({ event: 'stimme', id, print: await imprint(sound) }),

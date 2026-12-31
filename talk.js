@@ -24,6 +24,8 @@ export class Talk {
     Object.assign(this, parts)
     this.ears.onmessage = ({ data }) => { if (this.running) this[data.event]?.(data) }
     this.ears.postMessage({ do: 'deaf', on: false })
+    this.sound.onjump = () => this.ears.postMessage({ do: 'jump', foreign: this.sound.foreign })
+    this.sound.onjump()
     if (self.crossOriginIsolated) { this.counter = new Int32Array(new SharedArrayBuffer(4)); this.engine('share', this.counter.buffer) }
     log('Gespräch beginnt')
     this.listening()
@@ -51,6 +53,8 @@ export class Talk {
     // Das Stück aus der Pause zeigt, wo ein Satz endete. Es darf nicht von einem neueren verdrängt werden, bevor es verstanden ist.
     if (turn.piece?.pause && !piece.pause && piece.length - turn.piece.length < 40) return
     turn.piece = piece
+    // Das Umschalten braucht auf manchen Geräten eine halbe Sekunde Vorlauf. Er stört nicht, deshalb schon in jeder Pause.
+    if (piece.pause && turn.who !== 'partner' && this.sound.ear && !this.playing) this.sound.arm()?.catch(() => {})
     // Eine Pause sagt mehr als ein Stück mitten im Wort. Der laufende Durchgang ist damit überholt.
     if (piece.pause && this.counter) Atomics.add(this.counter, 0, 1)
     this.pump()

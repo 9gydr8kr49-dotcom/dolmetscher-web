@@ -4,6 +4,30 @@
 // Nachgebildet sind Regeln und Fehler, die am iPhone gesehen wurden (iphone.js). Nicht nachgebildet: Rechenzeit und
 // Speichergrenze des iPhones, Klang der AirPods, Anrufe, und was Safari sonst noch tut, ohne dass es je im Protokoll stand.
 const { chromium } = require('playwright'), fs = require('fs'), path = require('path')
+/** Was in den Aufnahmen des Gegenübers gesagt wird. */
+const texts = {
+  "es1": "Las familias hebreas pasaban la mayor parte de su tiempo al aire libre.",
+  "es2": "El paciente había estado en Nigeria, donde hubo algunos casos de Ébola.",
+  "es3": "Según los expertos, la explosión que generó la colisión fue masiva.",
+  "es4": "Los primeros casos de la enfermedad durante esta temporada se registraron hacia fines de julio.",
+  "es5": "El agua fluye encima del dique en un tramo que tiene un ancho de 100 pies.",
+  "es6": "A mí me pareció que eso no tenía sentido, definitivamente no fue justo.",
+  "es7": "Aún intentan establecer cuán importante fue el impacto y de qué modo afectará al planeta.",
+  "es8": "La policía manifestó que el cadáver parecía haber estado allí alrededor de un día.",
+  "es9": "Los españoles dieron inicio a la etapa de colonización, que se extendió por tres siglos.",
+  "en1": "Every morning I get up at six o'clock and make a cup of coffee.",
+  "en2": "When the weather is nice, I walk along the beach before I go to work.",
+  "en3": "The people in our town are friendly, and most of them have known each other for many years.",
+  "en4": "Last summer my brother came to visit us with his two children, who had never seen the ocean before.",
+  "en5": "They were so excited that they ran straight into the water with their shoes on.",
+  "en6": "In the evening we cooked dinner together and talked about the old days.",
+  "en7": "If I had more time, I would travel to another country every year.",
+  "en8": "But for now I am happy with my work, my family and my little house.",
+  "en9": "Next week I will start a new course, because I want to learn how to paint.",
+  "en10": "It is never too late to try something new.",
+  "en11": "Thank you for listening to my story."
+}
+const words = t => t.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, ' ').split(/\s+/).filter(Boolean)
 const [port, clips] = process.argv.slice(2), read = name => fs.readFileSync(path.join(clips, `${name}.raw`)).toString('base64')
 ;(async () => {
   const server = require('./server.js')(+port), browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] })
@@ -21,6 +45,7 @@ const [port, clips] = process.argv.slice(2), read = name => fs.readFileSync(path
   const lines = text => text.split('\n').filter(l => / (ich|partner) \(ich /.test(l))
   /** Ein Satz: Wird er der richtigen Person zugeordnet, und kommt die Übersetzung am richtigen Ort heraus? */
   async function turn(who, clip, level, place = who === 'ich' ? 'laut' : 'ohr', least = 0.8) {
+    const shown = () => page.evaluate(() => [...document.querySelectorAll('#list li p:nth-of-type(1)')].map(p => p.textContent)), old = (await shown()).length
     const before = lines(await protocol()).length, played = await page.evaluate(() => welt.gespielt.length), t = Date.now()
     await says(clip, level)
     const spoken = Date.now()
@@ -32,6 +57,9 @@ const [port, clips] = process.argv.slice(2), read = name => fs.readFileSync(path
     const sound = (await page.evaluate(n => welt.gespielt.slice(n), played)).filter(p => p.laut > 0.01), where = [...new Set(sound.map(p => p.wo))]
     const seconds = sound.reduce((s, p) => s + p.dauer, 0), as = [...new Set(found.map(l => l.match(/ (ich|partner) \(/)[1]))]
     check(as.join() === who && where.join() === place && seconds > least, `${who} ${clip} → erkannt als ${as.join('+') || 'niemand'}, Ton ${where.join('+') || 'keiner'} ${seconds.toFixed(1)} s, nach ${found.length ? ((Date.now() - spoken) / 1000 - seconds - 2).toFixed(1) : '–'} s ${found[0]?.match(/\(ich [^)]*\)/)?.[0] ?? ''}`)
+    const heard = (await shown()).slice(old)
+    if (texts[clip]) { const all = words(heard.join(' ')), want = words(texts[clip]), got = want.filter(w => all.includes(w)).length / want.length; check(heard.length === 1 && got >= 0.75, `${clip}: ${Math.round(got * 100)} % der Wörter, ${heard.length} Satz${heard.length === 1 && got >= 0.95 ? '' : `: ${heard.join(' | ')}`}`) }
+    else if (who === 'ich') check(heard.length === 1, `${clip}: ${heard.length} Satz: ${heard.join(' | ')}`)
     if (as.join() !== who || where.join() !== place || seconds <= least) console.log((await protocol()).split('\n').slice(-16).join('\n'))
   }
   const me = place => turn('ich', `ich${ich++ % 12}`, 0, place)
@@ -97,6 +125,7 @@ const [port, clips] = process.argv.slice(2), read = name => fs.readFileSync(path
       for (const [clip, level] of [['es7', -14], ['es8', -20]]) { await turn('partner', clip, level); await me() }
       await end(); await world(() => { welt.sprung = false; welt.weg(); welt.da() })
     }],
+    s: ['Denkpause mitten im eigenen Satz', async () => { await talk(); await turn('ich', 'ich6', 0); for (let k = 0; k < 3; k++) { await turn('ich', `denk${k}`, 0); await turn('partner', `es${k + 1}`, -26) } await end() }],
     b: ['Gegenüber redet zuerst', async () => { await talk(); await turn('partner', 'es7', -14); await turn('partner', 'es8', -26); await me(); await me(); await end() }],
     c: ['Zurück und sofort wieder', async () => { for (let i = 0; i < 3; i++) { await talk(); await me(); await end() } await talk(); await turn('partner', 'es1', -26); await end() }],
     d: ['Mikrofon stur bei den AirPods', async () => { await world(() => { welt.weg(); welt.da(); welt.stur = 5 }); await talk(); await turn('partner', 'es2', -26); await me(); await end() }],

@@ -118,15 +118,21 @@ export class Sound {
     const had = this.ear?.deviceId, speaker = fixed.find(d => /lautsprecher|speaker/i.test(d.label)) ?? outputs.find(d => /lautsprecher|speaker/i.test(d.label))
     this.ear = fixed.find(d => /airpods/i.test(d.label)) ?? fixed.find(d => d.deviceId !== speaker?.deviceId && !/lautsprecher|speaker|empfänger|receiver/i.test(d.label))
     this.speaker = speaker
-    // Safari springt manchmal selbst auf das Mikrofon der AirPods. Es hört ohne Lücke weiter, also nichts anfassen.
-    if (this.foreign && !this.jumped) { Sound.jumps++; log('Safari hört jetzt über die AirPods, es geht ohne Unterbrechung weiter') }
-    this.jumped = this.foreign
+    this.jump()
     if (had === this.ear?.deviceId) return
     // Beim Einsetzen und Herausnehmen wählt das iPhone den Ausgang selbst. Was vorher galt, gilt nicht mehr.
     this.current = undefined
     if (this.told) log(this.ear ? `${this.ear.label} verbunden` : 'AirPods getrennt')
     this.told = true
     this.onear?.()
+  }
+
+  /** Safari springt manchmal selbst auf das Mikrofon der AirPods. Es hört ohne Lücke weiter, also nicht neu öffnen. */
+  jump() {
+    if (this.jumped === this.foreign) return
+    this.jumped = this.foreign
+    if (this.foreign) { Sound.jumps++; log('Safari hört jetzt über die AirPods, es geht ohne Unterbrechung weiter') }
+    this.onjump?.()
   }
 
   async microphone(audio) {
@@ -159,6 +165,7 @@ export class Sound {
 
   /** Schaltet das iPhone das Mikrofon mitten im Gespräch stumm, kommt nur noch genau null an. Dann neu öffnen. */
   watch() {
+    this.jump()
     if (performance.now() - this.alive < 1500) return
     const track = this.stream.getAudioTracks()[0]
     return this.revive(`Mikrofon liefert nichts mehr (${this.context.state}, ${track.readyState}${track.muted ? ', stumm geschaltet' : ''})`)
