@@ -21,9 +21,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         url = urllib.parse.unquote(self.path.split('?')[0])
         base, name = (here, url[10:] or 'index.html') if url.startswith('/pruefung/') else (web, url[1:] or 'index.html')
+        # Die Anwendung mit den nachgebildeten Tonwegen: pruefung.html ist index.html mit iphone.js davor.
         file = os.path.realpath(os.path.join(base, name))
         if not file.startswith(os.path.realpath(base) + os.sep) or not os.path.isfile(file): return self.send(404)
         with open(file, 'rb') as f: body = f.read()
-        if base == web and name == 'index.html': body = body.replace(b'<head>', b'<head><script src="/pruefung/iphone.js"></script>', 1)
         self.send(200, body, types.get(os.path.splitext(file)[1], 'application/octet-stream'))
 http.server.ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()
