@@ -68,9 +68,11 @@ function louder(sound) {
  *  Verstehen. Wer fertig ist, zeigt erst die längere Stille („fertig“). */
 async function hear(sound) {
   clock++
+  for (const x of sound) loudest = Math.max(loudest, Math.abs(x))
   if (deaf) return
   const result = await vad.run({ x: new ort.Tensor('float32', louder(sound), [1, block]), h, c })
   h = result.new_h; c = result.new_c
+  likely = Math.max(likely, result.prob.data[0])
   const talking = result.prob.data[0] > (speech ? 0.35 : 0.5)
   if (reading) { postMessage({ event: 'block', talking }); return }
   if (!speech) {
@@ -157,7 +159,7 @@ async function ending(everything, quiet, speech) {
   if (speech) speech.over = Math.max(speech.over ?? 0, all[turn.outputNames[0]].data[0])
   return { ahead: Math.min(read, free + 0.1), brief }
 }
-let run = 0
+let run = 0, loudest = 0, likely = 0
 function drop() { past = speech ? speech.parts.slice(-10) : []; speech = null; run = 0 }
 
 let queue = loading
@@ -177,6 +179,7 @@ const work = {
   deaf: ({ on }) => { deaf = on; if (on) { if (speech) postMessage({ event: 'fertig', id: speech.id, tone: 0, still: 0 }); speech = null; past = []; run = 0 } else { ended = -1e4; fresh() } },
   // Safari hat das Mikrofon gewechselt. Ab hier gilt eine andere Lautstärke, die alte würde Leises verschlucken.
   jump: ({ foreign }) => { top = floor = foreign ? 0.003 : 0.01; settle = 40; if (speech) speech.jump = speech.cut + speech.parts.length },
+  puls: ({ at }) => { postMessage({ event: 'puls', at, peak: loudest, voice: likely, top, deaf, reading, speech: !!speech }); loudest = likely = 0 },
   // Beim Vorlesen nur melden, ob gerade gesprochen wird.
   read: ({ on }) => { reading = on; speech = null; past = []; run = 0; fresh() },
   imprint: async ({ sound, id }) => postMessage({ event: 'stimme', id, print: await imprint(sound) }),

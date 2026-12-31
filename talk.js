@@ -13,9 +13,12 @@ let number = 0
 export class Talk {
   turns = new Map()
   output = Promise.resolve()
+  text = Promise.resolve()
   running = true
   /** So viele Übersetzungen fürs Ohr entstehen gerade, und so schnell war die letzte (1 = Echtzeit). */
   making = 0
+  /** So viele Übersetzungen warten auf ihren Ton oder sprechen gerade. */
+  lined = 0
   /** Längste Atempause mitten im Satz, je Person. */
   breaths = {}
   pace = 1.5
@@ -26,12 +29,18 @@ export class Talk {
     this.ears.postMessage({ do: 'deaf', on: false })
     this.sound.onjump = () => this.ears.postMessage({ do: 'jump', foreign: this.sound.foreign })
     this.sound.onjump()
+    this.sound.talking = true
+    // Hielt der Weg nicht, sofort zurück zum Mikrofon des iPhones, außer es wird gerade im Ohr gesprochen.
+    this.sound.onway = () => { if (!this.playing) this.home() }
+    this.pulse = setInterval(() => this.ears.postMessage({ do: 'puls', at: performance.now() }), 10000)
     if (self.crossOriginIsolated) { this.counter = new Int32Array(new SharedArrayBuffer(4)); this.engine('share', this.counter.buffer) }
     log('Gespräch beginnt')
     this.listening()
   }
   stop() {
     this.running = false
+    this.sound.talking = false
+    clearInterval(this.pulse)
     this.ears.postMessage({ do: 'deaf', on: true })
     this.engine('about').then(({ memory }) => log(`Gespräch beendet, Speicher ${memory.join('+')} MB`), () => {})
   }
@@ -41,6 +50,9 @@ export class Talk {
 
   // --- Meldungen vom Gehör ---
   spricht({ id }) {
+    // Redet das Gegenüber gleich nach der Übersetzung schon wieder, ist es wohl ein Vortrag. Dann erst bei einer größeren
+    // Pause sprechen, sonst geht der Anfang des nächsten Satzes verloren. Der Text steht trotzdem sofort da.
+    if (this.sound.rest !== this.sound.ear && this.spoke && performance.now() - this.spoke < 1200) this.flowing = true
     this.turns.set(id, { id, held: [], rests: new Map(), first: performance.now() })
     if (!this.playing) this.say('Ich höre zu', 'Jemand spricht …', 'hören')
   }
@@ -54,7 +66,7 @@ export class Talk {
     if (turn.piece?.pause && !piece.pause && piece.length - turn.piece.length < 40) return
     turn.piece = piece
     // Das Umschalten braucht auf manchen Geräten eine halbe Sekunde Vorlauf. Er stört nicht, deshalb schon in jeder Pause.
-    if (piece.pause && turn.who !== 'partner' && this.sound.ear && !this.playing) this.sound.arm()?.catch(() => {})
+    if (piece.pause && (turn.who !== 'partner' || this.sound.rest !== this.sound.ear) && this.sound.ear && !this.playing) this.sound.arm()?.catch(() => {})
     // Eine Pause sagt mehr als ein Stück mitten im Wort. Der laufende Durchgang ist damit überholt.
     if (piece.pause && this.counter) Atomics.add(this.counter, 0, 1)
     this.pump()
@@ -77,6 +89,11 @@ export class Talk {
     if (!this.mine) return
     this.engine('drop', this.mine.key).catch(() => {})
     this.mine = null
+  }
+  /** Alle zehn Sekunden ein Lebenszeichen. So zeigt das Protokoll, woran es liegt, wenn nichts mehr ankommt. */
+  puls({ at, peak, voice, top, deaf, reading, speech }) {
+    const { sound } = this
+    log(`Puls: ${sound.stream.getAudioTracks()[0].label}, Ausgang ${sound.current?.label ?? '?'}, lauteste Stelle ${(20 * Math.log10(peak + 1e-6)).toFixed(0)} dB, Maß ${(20 * Math.log10(top)).toFixed(0)}, Sprache ${voice.toFixed(2)}${speech ? ', hört gerade einen Satz' : ''}${deaf ? ', taub' : ''}${reading ? ', liest' : ''}${this.playing ? ', spricht' : ''}${this.busy ? ', versteht' : ''}, Verzug ${Math.round(performance.now() - at)} ms, ${sound.context.state}`)
   }
   fehler({ text }) { log(`Gehör: ${text}`) }
 
@@ -215,13 +232,19 @@ export class Talk {
     if (turn.who === 'partner') { if (same) this.guess = null; else this.forget() }
     const job = same ? Object.assign(same, { turn, over: over ?? turn.end?.at ?? turn.heardAt, closed: performance.now(), end: turn.end }) : { key: ++number, who: turn.who, text, turn, over: over ?? turn.end?.at ?? turn.heardAt, closed: performance.now(), end: turn.end }
     this.start(job)
+    // Der Text erscheint sofort, auch wenn der Ton noch auf eine Pause wartet.
+    this.text = this.text.then(async () => { while (!job.translated && !job.failed) await wait(0.01); if (job.translated) bubble(job) })
+    this.lined++
     this.output = this.output.then(() => this.running && this.play(job)).catch(error => {
       log(`Fehler: ${error.name ?? ''} ${error.message ?? error}`)
       this.playing = false
       this.ears.postMessage({ do: 'deaf', on: !this.running })
       this.listening()
-    })
+    }).then(() => { this.lined--; if (!this.lined && !this.playing) return this.home() })
   }
+
+  /** Beim Tonweg „wechsel“ gleich zurück, damit das iPhone wieder selbst zuhört. */
+  home() { const { sound } = this; if (this.running && sound.ear && sound.rest !== sound.ear && sound.current !== sound.rest) return sound.route(sound.rest) }
 
   /** Spricht schon im Voraus, während die vorige Übersetzung noch läuft. So entstehen keine Lücken. */
   start(job) {
@@ -246,19 +269,22 @@ export class Talk {
 
   async play(job) {
     const { sound } = this, { turn } = job
-    if (job.who === 'partner' && sound.ahead() > 0.3 && isSmall(job.text)) { this.whisper('drop', job.key).catch(() => {}); while (!job.translated && !job.failed) await wait(0.01); job.skipped = true; return bubble(job) }
+    if (job.who === 'partner' && sound.ahead() > 0.3 && isSmall(job.text)) { this.whisper('drop', job.key).catch(() => {}); while (!job.translated && !job.failed) await wait(0.01); job.skipped = true; return this.text }
     // Der Text der Übersetzung ist nach wenigen Hundertsteln da, der Ton folgt.
     while (!job.translated && !job.failed) await wait(0.01)
     if (job.failed) throw job.failed
-    bubble(job)
-    const mine = job.who === 'ich', loud = mine || !sound.ear
+    const mine = job.who === 'ich'
+    // Beim Tonweg „wechsel“ hört das iPhone dein Gegenüber kaum, solange die AirPods sprechen. Also erst zu Ende zuhören.
+    const apart = !mine && !!sound.ear && sound.rest !== sound.ear, loud = mine || !sound.ear || apart
     // Beim Wechsel des Ausgangs muss erst alles gesprochen sein, sonst landet es am falschen Ort.
+    // Schon mehrere Sätze ohne Unterbrechung: auch das ist ein Vortrag.
+    if (apart && !job.end) this.flowing = true
     if (loud) await sound.silence()
     // Aus dem Lautsprecher darf nichts kommen, solange noch jemand redet: Das iPhone könnte so lange nicht zuhören.
     // Meine eigene Übersetzung wartet höchstens acht Sekunden, sonst käme sie bei Stimmengewirr nie.
     const patience = performance.now() + (mine ? 8000 : Infinity)
     // Ohne AirPods zählt erst eine deutliche Stille: Zwischen zwei Sätzen eines Vortrags soll das iPhone nicht dazwischenreden.
-    const stillness = mine ? 0 : this.spoke ? 800 : 2000
+    const stillness = mine ? 0 : apart ? this.flowing ? 2000 : 700 : this.spoke ? 800 : 2000
     let quiet = job.end ? job.over : performance.now()
     if (this.spoke) quiet = Math.max(quiet, this.spoke)
     while (loud && this.running && performance.now() < patience) {
@@ -268,10 +294,11 @@ export class Talk {
     }
     if (!this.running) return
     this.playing = true
+    if (mine) this.flowing = false
     this.last = null
-    this.say(mine ? 'Das iPhone spricht für dich' : 'Übersetzung für dich', loud ? 'Bitte kurz warten.' : 'Du hörst sie im Ohr.', loud ? 'laut' : 'partner')
+    this.say(mine ? 'Das iPhone spricht für dich' : 'Übersetzung für dich', loud && !apart ? 'Bitte kurz warten.' : 'Du hörst sie im Ohr.', loud && !apart ? 'laut' : 'partner')
     // Laut Gesprochenes würde das Mikrofon sonst selbst wieder übersetzen.
-    if (loud) this.ears.postMessage({ do: 'deaf', on: true })
+    if (loud && !apart) this.ears.postMessage({ do: 'deaf', on: true })
     const before = mine && this.hush || sound.loudness, switched = await sound.route(mine ? sound.speaker : sound.ear)
     this.hush = 0
     let first, peak = 0
@@ -279,7 +306,7 @@ export class Talk {
     // Ein kleiner Vorrat fängt Schwankungen beim Rechnen ab. Bei Rückstand spricht die Stimme im Ohr etwas schneller.
     let stock = [], stored = 0
     const enough = loud ? 0.5 : Math.min(2, 0.2 + job.translated.length / 14 * Math.max(0, 1.15 - this.pace))
-    const faster = loud ? null : new Faster(24000), tight = new Tight(24000)
+    const faster = loud && !apart ? null : new Faster(24000), tight = new Tight(24000)
     // Lange Sätze gleich etwas zügiger, sonst wartet der nächste.
     const long = job.translated.length > 38
     const out = (part, last) => {
@@ -315,18 +342,20 @@ export class Talk {
       log(`Aus dem Lautsprecher kam nichts an (${was.toFixed(0)} dB), noch einmal gesprochen: ${rise().toFixed(0)} dB`)
     }
     clearInterval(watch)
-    log(`${job.who} (ich ${turn.alike?.me.toFixed(2)}, Gegenüber ${turn.alike?.partner.toFixed(2)}, ${turn.why}), ${job.text.split(/\s+/).length} Wörter, ${job.end ? `Pause ${Math.round(job.closed - job.over)}, Tonfall ${job.end.tone?.toFixed(2)}, vorausgeahnt ${job.end.ahead?.toFixed(2)}/${job.end.brief?.toFixed(2) ?? '–'}` : 'mitten im Reden'}, Durchgang bis ${Math.round(turn.took)}, Übersetzung ${job.moved}, Umschalten ${switched}, Ton nach ${Math.round(first - job.over)} ms, ${speed.toFixed(1)}-fach, ${seconds?.toFixed(1)} s lang${silent ? `, ${silent}-mal stumm begonnen` : ''}, Vorrat ${sound.ahead().toFixed(1)} s${loud ? `, Mikrofon ${rise().toFixed(0)} dB lauter` : ''}, ${sound.context.state}`)
+    log(`${job.who} (ich ${turn.alike?.me.toFixed(2)}, Gegenüber ${turn.alike?.partner.toFixed(2)}, ${turn.why}), ${job.text.split(/\s+/).length} Wörter, ${job.end ? `Pause ${Math.round(job.closed - job.over)}, Tonfall ${job.end.tone?.toFixed(2)}, vorausgeahnt ${job.end.ahead?.toFixed(2)}/${job.end.brief?.toFixed(2) ?? '–'}` : 'mitten im Reden'}, Durchgang bis ${Math.round(turn.took)}, Übersetzung ${job.moved}, Umschalten ${switched}, Ton nach ${Math.round(first - job.over)} ms, ${speed.toFixed(1)}-fach, ${seconds?.toFixed(1)} s lang${silent ? `, ${silent}-mal stumm begonnen` : ''}, Vorrat ${sound.ahead().toFixed(1)} s${loud && !apart ? `, Mikrofon ${rise().toFixed(0)} dB lauter` : ''}, ${sound.context.state}`)
     if (!this.running) return
     if (loud) {
+      // Kommt gleich noch ein Satz fürs Ohr, bleibt der Ton dort.
+      if (apart && this.lined > 1 && !this.turns.size) { this.playing = false; this.spoke = 0; return }
       await wait(0.15)
-      await sound.route(sound.ear)
-      this.ears.postMessage({ do: 'deaf', on: false })
+      await sound.route(sound.rest)
+      if (!apart) this.ears.postMessage({ do: 'deaf', on: false })
       this.playing = false
       this.spoke = performance.now()
       return this.listening()
     }
     // Der nächste Satz darf schon angehängt werden. „Ich höre zu“ erscheint erst, wenn wirklich alles gesprochen ist.
     const last = this.last = {}
-    sound.silence().then(() => { if (this.last === last && this.running && sound.ahead() <= 0) { this.playing = false; this.listening() } })
+    sound.silence().then(() => { if (this.last === last && this.running && sound.ahead() <= 0) { this.playing = false; this.listening(); return this.home() } })
   }
 }

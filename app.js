@@ -8,7 +8,7 @@ import { log, copyLog, lastLines } from './log.js'
 import { background } from './background.js'
 
 const wait = seconds => new Promise(done => setTimeout(done, seconds * 1000))
-const version = 'Prototyp 18'
+const version = 'Prototyp 19'
 const mine = `stimme-${partner.code}`
 let engine, whisper, ears, sound, talk, people, meter, guard, idle, computing = false
 
@@ -84,7 +84,7 @@ async function load(first) {
 
 /** Nur das Gehör. Mehr braucht es zum Einrichten nicht, das spart viel Speicher. */
 async function prepareEars() {
-  ears = new Worker('ears.js?25&mb=256', { type: 'module' })
+  ears = new Worker('ears.js?26&mb=256', { type: 'module' })
   await new Promise((done, fail) => {
     ears.onmessage = ({ data }) => data.event === 'bereit' ? done() : fail(new Error(data.text))
     ears.onerror = event => fail(new Error(event.message || 'Gehör gestoppt'))
@@ -319,7 +319,7 @@ const home = () => show({
 
 async function start(alone = false) {
   show({ title: 'Einen Moment', detail: 'Mikrofon und AirPods werden verbunden.' })
-  const { silent, foreign } = await open()
+  const { silent } = await open()
   if (silent) return microphoneDead()
   // Gleich nach dem Einsetzen stehen die AirPods manchmal noch nicht in der Liste.
   for (let i = 0; i < 8 && !sound.ear && !alone; i++) { await wait(0.25); stay(); await sound.look() }
@@ -329,8 +329,13 @@ async function start(alone = false) {
     return show({ title: 'Setz deine AirPods ein', detail: 'Es geht von selbst los, sobald sie verbunden sind. Ohne AirPods spricht das iPhone laut, erst nach zwei Sekunden Stille, und hört währenddessen nicht zu.', orb: 'warnung', main: ['Ohne AirPods starten', act(() => start(true))], more: ['Zurück', () => { rest(); home() }] })
   }
   sound.onear = null
-  if (foreign) log('Gespräch läuft mit dem Mikrofon der AirPods')
-  await sound.route(sound.ear)
+  if (!alone && sound.ear) {
+    if (!Sound.way) show({ title: 'Einen Moment', detail: 'Das iPhone prüft einmal den Ton. Lass die AirPods im Ohr, du hörst gleich kurze Töne.' })
+    await sound.settle()
+    stay()
+  }
+  await sound.route(sound.rest)
+  if (sound.foreign) log('Gespräch läuft mit dem Mikrofon der AirPods')
   sound.alive = performance.now()
   guard = setInterval(() => sound.watch(), 500)
   $('list').replaceChildren()

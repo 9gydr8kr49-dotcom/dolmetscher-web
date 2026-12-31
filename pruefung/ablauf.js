@@ -101,6 +101,34 @@ const [port, clips] = process.argv.slice(2), read = name => fs.readFileSync(path
     await tap('Mikrofon testen'); await screen(/Sag jetzt/, 20); says('ich0'); await screen(/höre dich/, 15); await world(() => welt.still())
     await record()
   })
+  // So scheiterte Prototyp 18: Das Mikrofon folgte dem Ausgang auf die AirPods, das Gegenüber war kaum noch zu hören.
+  async function folgen(art, weg) {
+    await world(() => { welt.weg(); welt.da() })
+    await page.evaluate(a => { welt.folgt = a; welt.oeffnen = 500; welt.offen = null; localStorage.removeItem('tonweg-19') }, art)
+    await page.reload(); await screen(/Bereit/, 120)
+    await page.evaluate(a => { welt.folgt = a; welt.oeffnen = 500; welt.freigabe = true }, art)
+    for (const zweites of process.env.KURZ ? [true] : [false, true]) {
+      if (zweites) await world(() => { welt.weg(); welt.da() })
+      const t = Date.now(); await talk(); const s = (Date.now() - t) / 1000 - 0.8, used = await page.evaluate(() => localStorage.getItem('tonweg-19'))
+      check(used === weg, `Tonweg „${used}“, erwartet „${weg}“`)
+      check(s < (zweites && !process.env.KURZ ? 6 : 14), `${zweites ? 'Zweiter' : 'Erster'} Start nach ${s.toFixed(1)} s`)
+      for (let k = zweites ? 4 : 1; k <= (zweites ? 5 : 3); k++) { await me(); await turn('partner', `es${k}`, -26) }
+      if (zweites) await turn('partner', 'lang', -26, 'ohr', 15)
+      if (zweites) {
+        // Vortrag: vier Sätze mit kurzen Pausen. Kein Satz darf fehlen.
+        const shown = () => page.evaluate(() => [...document.querySelectorAll('#list li p:nth-of-type(1)')].map(p => p.textContent)), old = (await shown()).length, clips = ['es6', 'es7', 'es8', 'es9'], n = await page.evaluate(() => welt.gespielt.length)
+        for (const c of clips) { await says(c, -26); await wait(0.9) }
+        for (let q = 0, i = 0; q < 30 && i < 400; i++) { await wait(0.1); q = /höre zu/.test(await title()) && !/Jemand/.test(await page.textContent('#detail')) ? q + 1 : 0 }
+        const all = words((await shown()).slice(old).join(' ')), got = clips.map(c => { const want = words(texts[c]); return Math.round(want.filter(w => all.includes(w)).length / want.length * 100) })
+        const s = (await page.evaluate(n => welt.gespielt.slice(n).filter(p => p.laut > .01 && p.wo === 'ohr'), n)).reduce((a, p) => a + p.dauer, 0)
+        check(got.every(g => g >= 75) && s > 6, `Vortrag: ${got.join(', ')} % der Wörter je Satz, ${s.toFixed(1)} s im Ohr`)
+      }
+      await end()
+    }
+    await page.evaluate(() => { welt.folgt = ''; welt.oeffnen = 120; localStorage.removeItem('tonweg-19') }); await page.reload(); await screen(/Bereit/, 120)
+  }
+  // Ohne Einrichtung sind alle weiteren Abläufe sinnlos und kosten nur Wartezeit.
+  if (results.some(r => !r[1])) { console.log('ERGEBNIS: Einrichten gescheitert'); await browser.close(); return server.close() }
   const parts = {
     a: ['Gespräch im Wechsel', async () => { await talk(); for (let k = 1; k <= 6; k++) { await me(); await turn('partner', `es${k}`, -26) } await end() }],
     // So scheiterte Prototyp 15 am iPhone: eigene Stimme nur mäßig ähnlich, danach ein viel leiseres Gegenüber.
@@ -128,6 +156,9 @@ const [port, clips] = process.argv.slice(2), read = name => fs.readFileSync(path
       for (const [clip, level] of [['es7', -14], ['es8', -20]]) { await turn('partner', clip, level); await me() }
       await end(); await world(() => { welt.sprung = false; welt.weg(); welt.da() })
     }],
+    t: ['Mikrofon folgt dem Ausgang (immer)', async () => folgen('immer', 'wechsel')],
+    u: ['Mikrofon folgt dem Ausgang (fest)', async () => folgen('fest', 'gewählt')],
+    v: ['Mikrofon folgt dem Ausgang (offen)', async () => folgen('offen', 'offen')],
     s: ['Denkpause mitten im eigenen Satz', async () => { await talk(); await turn('ich', 'ich6', 0); for (let k = 0; k < 3; k++) { await turn('ich', `denk${k}`, 0); await turn('partner', `es${k + 1}`, -26) } await end() }],
     b: ['Gegenüber redet zuerst', async () => { await talk(); await turn('partner', 'es7', -14); await turn('partner', 'es8', -26); await me(); await me(); await end() }],
     c: ['Zurück und sofort wieder', async () => { for (let i = 0; i < 3; i++) { await talk(); await me(); await end() } await talk(); await turn('partner', 'es1', -26); await end() }],
