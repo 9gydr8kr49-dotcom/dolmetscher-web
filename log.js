@@ -1,6 +1,6 @@
 // Nur Zeiten und Messwerte, nie Gesprochenes. Übersteht auch einen Absturz.
 const $ = id => document.getElementById(id)
-const lines = (localStorage.getItem('protokoll') ?? '').split('\n').filter(Boolean).slice(-120)
+const lines = (localStorage.getItem('protokoll') ?? '').split('\n').filter(Boolean).slice(-300)
 export function log(text) {
   lines.push(`${new Date().toTimeString().slice(0, 8)} ${text}`)
   localStorage.setItem('protokoll', lines.join('\n'))

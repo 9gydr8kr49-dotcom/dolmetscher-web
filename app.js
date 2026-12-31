@@ -84,7 +84,7 @@ async function load(first) {
 
 /** Nur das Gehör. Mehr braucht es zum Einrichten nicht, das spart viel Speicher. */
 async function prepareEars() {
-  ears = new Worker('ears.js?24&mb=256', { type: 'module' })
+  ears = new Worker('ears.js?25&mb=256', { type: 'module' })
   await new Promise((done, fail) => {
     ears.onmessage = ({ data }) => data.event === 'bereit' ? done() : fail(new Error(data.text))
     ears.onerror = event => fail(new Error(event.message || 'Gehör gestoppt'))
