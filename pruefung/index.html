@@ -14,7 +14,17 @@ const page = {
   on() {}, addInitScript() {}, screenshot() {}, waitForTimeout: pause, goto: () => load('../pruefung.html'), reload: () => load(),
   evaluate: async (f, arg) => run(f, arg), textContent: async s => inside().document.querySelector(s).textContent,
   waitForFunction: (f, arg, { timeout }) => until(() => run(f, arg), timeout), waitForSelector: (s, { timeout }) => until(() => button(s), timeout),
-  click: async s => button(s).click(), isVisible: async s => !!button(s),
+  // Mit TIPPEN=1 wartet jeder Knopfdruck auf ein echtes Antippen der Überschrift im Rahmen: Nur daraus darf Safari auf dem
+  // iPhone Ton starten. Wer die Seite steuert, fragt window.tippen ab und tippt dann auf #title.
+  click: async s => {
+    if (!options.TIPPEN) return button(s).click()
+    await new Promise((done, fail) => {
+      const doc = inside().document, end = setTimeout(() => { window.tippen = false; fail(new Error('Niemand hat getippt')) }, 30000)
+      const press = event => { if (!event.isTrusted) return; doc.removeEventListener('click', press, true); clearTimeout(end); window.tippen = false; button(s).click(); done() }
+      doc.addEventListener('click', press, true)
+      window.tippen = true
+    })
+  }, isVisible: async s => !!button(s),
   selectOption: async (s, value) => { const e = inside().document.querySelector(s); e.value = value; e.dispatchEvent(new (inside().Event)('change', { bubbles: true })) },
 }
 const names = ['probe', 'lang', 'denk0', 'denk1', 'denk2', ...Array.from({ length: 12 }, (_, i) => `ich${i}`), ...Array.from({ length: 6 }, (_, i) => `hart${i}`), ...Array.from({ length: 9 }, (_, i) => `es${i + 1}`), ...Array.from({ length: 11 }, (_, i) => `en${i + 1}`)]
