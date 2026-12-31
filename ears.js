@@ -9,7 +9,7 @@ import { createSmartTurnFeatureExtractor } from './vendor/turn-features.js'
 ort.env.wasm.wasmPaths = new URL('./vendor/', import.meta.url).href
 ort.env.wasm.numThreads = 1
 const block = 512, rate = 16000, seconds = blocks => blocks * block / rate
-const rules = { lead: 0.35, pause: 0.16, twice: 0.6, every: 0.4, first: 1, mineEvery: 5, end: 0.35, sure: 0.8, whole: 1.3, torn: 1.6, unsure: 2, openEnd: 3.5, thinking: 2.5, shortest: 0.3 }
+const rules = { lead: 0.35, pause: 0.16, twice: 0.6, every: 0.4, first: 1, mineEvery: 5, end: 0.35, sure: 0.8, whole: 1.3, breath: 1.8, torn: 1.6, unsure: 2, openEnd: 3.5, thinking: 2.5, shortest: 0.3 }
 
 const tone = createSmartTurnFeatureExtractor()
 let vad, print, turn, head, h, c
@@ -119,7 +119,10 @@ function needed(speech) {
   // Stimme und Text sagen beide „fertig“: Dann genügt weniger Stille, es sei denn, diese Person macht lange Atempausen.
   // In einem Gespräch sind Sätze kurz. Deshalb gilt für den ersten Satz nach einer Unterbrechung ein eigener Maßstab.
   if (speech.verdict === 'ganz' && (speech.ahead >= (speech.who === 'ich' ? 0.5 : 0.35) || speech.who === 'partner' && speech.fresh && !speech.cut && speech.brief >= 0.75)) return Math.min(rules.whole, Math.max(rules.sure, (speech.patience ?? 0) - 0.3))
-  return Math.max(silence(speech), speech.patience ?? 0)
+  // Meine Übersetzung kommt laut heraus, und solange kann das iPhone nicht zuhören. Klingt der Tonfall gar nicht nach einem
+  // Ende („Nur eine intensive Betreuung | ist nicht selbstverständlich“), bekommt der Rest etwas mehr Zeit.
+  const early = speech.who === 'ich' && !speech.asks && speech.brief < 0.15 ? rules.breath : 0
+  return Math.max(silence(speech), early, speech.patience ?? 0)
 }
 function silence({ over, verdict }) {
   if (over < 0.1) return rules.thinking
@@ -161,7 +164,7 @@ let queue = loading
 const work = {
   hear: ({ sound }) => hear(sound),
   // Nach dem Verstehen: Klingt der Satz vollständig oder geht er wohl weiter?
-  verdict: ({ id, verdict, who, sure, patience }) => { if (speech?.id === id) { speech.patience = patience; speech.who = who; speech.sure = sure; if (speech.passed) speech.verdict = verdict } },
+  verdict: ({ id, verdict, who, sure, patience, asks }) => { if (speech?.id === id) { speech.patience = patience; speech.asks = asks; speech.who = who; speech.sure = sure; if (speech.passed) speech.verdict = verdict } },
   // Klang es an dieser Stelle nach einem Satzende, obwohl kaum eine Pause zu hören war?
   judge: async ({ id, at }) => {
     if (speech?.id !== id || at - speech.cut < 20) return postMessage({ event: 'urteil', id, at, ahead: 0 })

@@ -27,6 +27,8 @@ const texts = {
   "en10": "It is never too late to try something new.",
   "en11": "Thank you for listening to my story."
 }
+/** Mindestens so viele Wörter müssen von den Sätzen mit Denkpause ankommen, sonst fehlt der Teil danach. */
+const parts0 = { denk0: 5, denk1: 6, denk2: 6 }
 const words = t => t.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, ' ').split(/\s+/).filter(Boolean)
 const [port, clips] = process.argv.slice(2), read = name => fs.readFileSync(path.join(clips, `${name}.raw`)).toString('base64')
 ;(async () => {
@@ -58,8 +60,9 @@ const [port, clips] = process.argv.slice(2), read = name => fs.readFileSync(path
     const seconds = sound.reduce((s, p) => s + p.dauer, 0), as = [...new Set(found.map(l => l.match(/ (ich|partner) \(/)[1]))]
     check(as.join() === who && where.join() === place && seconds > least, `${who} ${clip} → erkannt als ${as.join('+') || 'niemand'}, Ton ${where.join('+') || 'keiner'} ${seconds.toFixed(1)} s, nach ${found.length ? ((Date.now() - spoken) / 1000 - seconds - 2).toFixed(1) : '–'} s ${found[0]?.match(/\(ich [^)]*\)/)?.[0] ?? ''}`)
     const heard = (await shown()).slice(old)
+    if (process.env.LOG) for (const l of found) console.log(`     ${l.replace(/, running$/, '')}`)
     if (texts[clip]) { const all = words(heard.join(' ')), want = words(texts[clip]), got = want.filter(w => all.includes(w)).length / want.length; check(heard.length === 1 && got >= 0.75, `${clip}: ${Math.round(got * 100)} % der Wörter, ${heard.length} Satz${heard.length === 1 && got >= 0.95 ? '' : `: ${heard.join(' | ')}`}`) }
-    else if (who === 'ich') check(heard.length === 1, `${clip}: ${heard.length} Satz: ${heard.join(' | ')}`)
+    else if (who === 'ich') check(heard.length === 1 && words(heard.join(' ')).length >= (parts0[clip] ?? 1), `${clip}: ${heard.length} Satz: ${heard.join(' | ')}`)
     if (as.join() !== who || where.join() !== place || seconds <= least) console.log((await protocol()).split('\n').slice(-16).join('\n'))
   }
   const me = place => turn('ich', `ich${ich++ % 12}`, 0, place)

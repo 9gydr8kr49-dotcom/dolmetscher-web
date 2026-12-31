@@ -136,7 +136,8 @@ export class Talk {
 
   async understand(turn, piece) {
     // Seit dem Abschicken wurde schon geschnitten: Den erledigten Anfang weglassen.
-    const gone = (turn.cut ?? 0) - piece.cut, sound = gone > 0 ? piece.sound.subarray(gone * 512) : piece.sound
+    const gone = (turn.cut ?? 0) - piece.cut
+    let sound = gone > 0 ? piece.sound.subarray(gone * 512) : piece.sound
     const seconds = sound.length / 16000, begin = performance.now()
     if (seconds < 0.3 || turn.who === 'fremd') return
     if (piece.print && !turn.sure) {
@@ -147,6 +148,8 @@ export class Talk {
     if (await this.compare(turn, piece, sound)) return
     let heard
     const loudness = Math.sqrt(sound.reduce((sum, x) => sum + x * x, 0) / sound.length)
+    // Mit etwas Stille dahinter versteht das Modell das letzte Wort und das Satzzeichen sicherer.
+    if (piece.pause && turn.who === 'ich') { const longer = new Float32Array(sound.length + 12800); longer.set(sound); sound = longer }
     if (turn.who) heard = await this.engine('recognize', sound, this.route(turn.who)[0], piece.pause || !this.counter ? undefined : Atomics.load(this.counter, 0))
     else {
       if (!turn.alike) return
@@ -179,7 +182,7 @@ export class Talk {
     // Wer mitten im Satz lange Luft holt, bekommt für den Rest des Gesprächs mehr Zeit.
     if (turn.stream.longest) this.breaths[turn.who] = Math.max(this.breaths[turn.who] ?? 0, turn.stream.longest)
     const patience = this.breaths[turn.who] ? Math.min(2.6, this.breaths[turn.who] + 0.4) : 0, waiting = turn.stream.whole(turn.stream.left)
-    this.ears.postMessage({ do: 'verdict', id: turn.id, verdict: turn.stream.verdict, who: turn.who, sure: turn.sure, patience })
+    this.ears.postMessage({ do: 'verdict', id: turn.id, verdict: turn.stream.verdict, who: turn.who, sure: turn.sure, patience, asks: /\?$/.test(waiting) })
     // Zeigen, dass weiter zugehört wird. Ins Protokoll kommen nur Zahlen.
     if (!this.playing && waiting) this.say(turn.who === 'ich' ? 'Du sprichst' : 'Dein Gegenüber spricht', `… ${waiting.split(' ').slice(-9).join(' ')}`, turn.who)
     if (performance.now() - (turn.noted ?? turn.first) > 5000) {
