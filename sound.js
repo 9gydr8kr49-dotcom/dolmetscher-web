@@ -24,6 +24,8 @@ function biquad(kind, frequency, q, decibel, rate) {
 }
 
 export class Sound {
+  /** So oft wechselte Safari seit dem Laden der Seite von selbst auf das Mikrofon der AirPods. */
+  static jumps = 0
   /** Endet dieses fast stille Stück, erlaubt Safari eine Sekunde lang die Wahl des Ausgangs, auch ohne Antippen. */
   key = new Audio(clip(0.06))
   switcher = new Audio(clip(0.06))
@@ -64,33 +66,36 @@ export class Sound {
 
   state() {
     const track = this.stream.getAudioTracks()[0]
-    return { inputs: this.inputs, foreign: /airpods/i.test(track.label), microphone: track.label, ear: this.ear?.label, silent: this.tries.at(-1) !== 'gut', tries: this.tries.join(', ') }
+    return { inputs: this.inputs, foreign: this.foreign, microphone: track.label, ear: this.ear?.label, silent: this.tries.at(-1) !== 'gut', tries: this.tries.join(', ') }
   }
+
+  /** Hört gerade das Mikrofon der AirPods zu? */
+  get foreign() { return /airpods/i.test(this.stream?.getAudioTracks()[0]?.label ?? '') }
 
   /** Läuft alles noch? Dann muss für den nächsten Schritt nichts neu geöffnet werden. Jedes neue Öffnen ist für das
    *  iPhone ein Anlass, Mikrofon und Ausgang selbst neu zu wählen. */
   get ready() {
     const track = this.stream?.getAudioTracks()[0]
-    return !this.closed && this.context?.state === 'running' && track?.readyState === 'live' && !track.muted && performance.now() - this.alive < 1000 && !/airpods/i.test(track.label)
+    return !this.closed && this.context?.state === 'running' && track?.readyState === 'live' && !track.muted && performance.now() - this.alive < 1000 && (!this.foreign || Sound.jumps > 1)
   }
 
-  /** Öffnet das Mikrofon des iPhones. Das der AirPods hört dein Gegenüber schlecht, und der Ton im Ohr klingt dann
-   *  abgehackt wie am Telefon. */
+  /** Öffnet das Mikrofon des Geräts. Das der AirPods hört dein Gegenüber schlechter. Trotzdem gibt es höchstens zwei
+   *  Versuche: Prototyp 17 kämpfte bis zu acht Sekunden darum, war so lange taub, und Safari sprang gleich wieder zurück. */
   async own() {
     const plain = { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, session = navigator.audioSession
     let raw = plain
     // Kennt die Seite das Mikrofon schon, gleich dieses. Der Umweg über „irgendeins“ schaltet sonst das der AirPods ein.
     if (Sound.known) await this.microphone({ ...plain, deviceId: { exact: Sound.known } }).catch(error => { if (error.refused) throw error; Sound.known = undefined })
     if (!Sound.known) await this.microphone(true)
-    for (let i = 0; i < 10 && !this.closed; i++) {
+    for (let i = 0; i < 2 && !this.closed && !(i && Sound.jumps > 1); i++) {
       const inputs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput')
-      const own = inputs.find(d => /iphone|eingebaut|built.?in/i.test(d.label)) ?? inputs.find(d => d.deviceId && d.deviceId === Sound.known)
+      const own = inputs.find(d => /iphone|macbook|imac|eingebaut|built.?in/i.test(d.label)) ?? inputs.find(d => d.deviceId && d.deviceId === Sound.known)
       const label = () => this.stream.getAudioTracks()[0].label
       // Ohne die Aufbereitung von Safari, denn die schaltet um und macht leiser. Dafür ist das Signal schwach.
       raw = { ...plain, ...(own && { deviceId: { exact: own.deviceId } }) }
       if (own) {
         // Bleibt das iPhone stur bei den AirPods, hilft es, die Tonsitzung einmal ganz loszulassen.
-        if (i > 1 && i % 2 === 0) {
+        if (i) {
           this.stream.getTracks().forEach(track => track.stop())
           if (session) try { session.type = 'playback'; await wait(0.4); session.type = 'play-and-record' } catch {}
           await wait(0.3)
@@ -111,10 +116,11 @@ export class Sound {
     // „Standard - Lautsprecher“ heißt nur, was gerade gilt, und ändert sich beim Umschalten. Immer den festen Eintrag nehmen.
     const outputs = devices.filter(d => d.kind === 'audiooutput'), fixed = outputs.filter(d => d.deviceId !== 'default' && !/^(standard|default)\b/i.test(d.label))
     const had = this.ear?.deviceId, speaker = fixed.find(d => /lautsprecher|speaker/i.test(d.label)) ?? outputs.find(d => /lautsprecher|speaker/i.test(d.label))
-    this.ear = fixed.find(d => d.deviceId !== speaker?.deviceId && !/lautsprecher|speaker|empfänger|receiver/i.test(d.label))
+    this.ear = fixed.find(d => /airpods/i.test(d.label)) ?? fixed.find(d => d.deviceId !== speaker?.deviceId && !/lautsprecher|speaker|empfänger|receiver/i.test(d.label))
     this.speaker = speaker
-    // Mit dem Einsetzen nimmt sich das iPhone manchmal auch das Mikrofon der AirPods.
-    if (this.told && !this.reviving && /airpods/i.test(this.stream?.getAudioTracks()[0]?.label ?? '')) this.revive('Mikrofon sprang auf die AirPods')
+    // Safari springt manchmal selbst auf das Mikrofon der AirPods. Es hört ohne Lücke weiter, also nichts anfassen.
+    if (this.foreign && !this.jumped) { Sound.jumps++; log('Safari hört jetzt über die AirPods, es geht ohne Unterbrechung weiter') }
+    this.jumped = this.foreign
     if (had === this.ear?.deviceId) return
     // Beim Einsetzen und Herausnehmen wählt das iPhone den Ausgang selbst. Was vorher galt, gilt nicht mehr.
     this.current = undefined
@@ -124,6 +130,7 @@ export class Sound {
   }
 
   async microphone(audio) {
+    this.jumped = false
     this.stream?.getTracks().forEach(track => track.stop())
     try { this.stream = await navigator.mediaDevices.getUserMedia({ audio }) } catch (error) { throw Object.assign(new Error(`Mikrofon: ${error.name} ${error.message}`), { refused: error.name === 'NotAllowedError' }) }
   }
@@ -152,7 +159,7 @@ export class Sound {
 
   /** Schaltet das iPhone das Mikrofon mitten im Gespräch stumm, kommt nur noch genau null an. Dann neu öffnen. */
   watch() {
-    if (performance.now() - this.alive < 2500) return
+    if (performance.now() - this.alive < 1500) return
     const track = this.stream.getAudioTracks()[0]
     return this.revive(`Mikrofon liefert nichts mehr (${this.context.state}, ${track.readyState}${track.muted ? ', stumm geschaltet' : ''})`)
   }
@@ -165,7 +172,9 @@ export class Sound {
       await this.awake()
       const { deviceId } = track.getSettings()
       if (deviceId) Sound.known ??= deviceId
-      await this.own()
+      // Verstummt es auf den AirPods, dann bei dem bleiben, was Safari selbst wählt, statt wieder dagegen anzukämpfen.
+      if (this.foreign) await this.microphone({ echoCancellation: false, noiseSuppression: false, autoGainControl: false })
+      else await this.own()
       if (this.closed) return this.stream.getTracks().forEach(t => t.stop())
       this.nodes.forEach(node => { node.port.onmessage = null })
       this.nodes.clear()

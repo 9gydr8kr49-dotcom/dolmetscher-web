@@ -137,7 +137,7 @@ export class Talk {
     if (seconds < 0.3 || turn.who === 'fremd') return
     if (piece.print && !turn.sure) {
       turn.alike = this.people.compare(piece.print)
-      const who = this.people.sure(turn.alike)
+      const who = this.people.sure(turn.alike, this.sound.foreign)
       if (who && who !== turn.who) { turn.who = who; turn.stream = null; turn.sure = true; turn.why = 'Stimme'; this.announce(turn) }
     }
     if (await this.compare(turn, piece, sound)) return
@@ -297,7 +297,7 @@ export class Talk {
     // Das Mikrofon muss die Stimme aus dem Lautsprecher deutlich hören. Sonst kam sie woanders heraus, etwa im Ohr:
     // neu umschalten und noch einmal sagen. Hilft das nicht, liegt es nicht am Ausgang, dann nicht weiter prüfen.
     const rise = () => 20 * Math.log10((peak + 1e-5) / (before + 1e-5))
-    if (mine && sound.ear && this.running && !this.deafspeaker && rise() < 6) {
+    if (mine && sound.ear && !sound.foreign && this.running && !this.deafspeaker && rise() < 6) {
       const was = rise()
       peak = 0
       sound.current = undefined

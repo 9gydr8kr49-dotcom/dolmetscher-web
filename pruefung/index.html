@@ -1,0 +1,32 @@
+<!DOCTYPE html><meta charset="utf-8"><title>Prüfung</title>
+<style>body{font:13px ui-monospace,monospace;margin:0;display:flex;height:100vh}iframe{width:390px;height:780px;border:0}pre{flex:1;overflow:auto;margin:8px;white-space:pre-wrap}</style>
+<iframe id="app" allow="autoplay; microphone"></iframe><pre id="log"></pre>
+<script>
+// Führt ablauf.js ohne Playwright aus: Die Anwendung läuft im Rahmen links, bedient wird sie von hier.
+const frame = document.querySelector('#app'), pause = ms => new Promise(r => setTimeout(r, ms)), options = Object.fromEntries(new URLSearchParams(location.search))
+let line = Promise.resolve()
+const say = (...all) => { const text = all.join(' '); document.querySelector('#log').append(text + '\n'); line = line.then(() => fetch('/pruefung/bericht', { method: 'POST', body: text })).catch(() => {}) }
+const inside = () => frame.contentWindow, run = (f, arg) => inside().eval(`(${f})`)(arg)
+const button = selector => { const text = selector.match(/has-text\("(.*)"\)/)[1]; return [...inside().document.querySelectorAll('button')].find(b => b.offsetParent && b.textContent.includes(text)) }
+async function until(f, limit) { const end = Date.now() + limit; for (;;) { try { const x = await f(); if (x) return x } catch {} if (Date.now() > end) throw new Error(`Zeit abgelaufen: ${limit} ms`); await pause(50) } }
+const load = url => new Promise(done => { frame.onload = async () => { inside().addEventListener('error', e => say('ERR', e.message)); done() }; url ? frame.src = url : inside().location.reload() })
+const page = {
+  on() {}, addInitScript() {}, screenshot() {}, waitForTimeout: pause, goto: () => load('/'), reload: () => load(),
+  evaluate: async (f, arg) => run(f, arg), textContent: async s => inside().document.querySelector(s).textContent,
+  waitForFunction: (f, arg, { timeout }) => until(() => run(f, arg), timeout), waitForSelector: (s, { timeout }) => until(() => button(s), timeout),
+  click: async s => button(s).click(), isVisible: async s => !!button(s),
+  selectOption: async (s, value) => { const e = inside().document.querySelector(s); e.value = value; e.dispatchEvent(new (inside().Event)('change', { bubbles: true })) },
+}
+const names = ['probe', 'lang', ...Array.from({ length: 12 }, (_, i) => `ich${i}`), ...Array.from({ length: 6 }, (_, i) => `hart${i}`), ...Array.from({ length: 9 }, (_, i) => `es${i + 1}`), ...Array.from({ length: 11 }, (_, i) => `en${i + 1}`)]
+;(async () => {
+  const clips = {}
+  await Promise.all(names.map(async n => { const b = new Uint8Array(await (await fetch(`/pruefung/clips/${n}.raw`)).arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768)); clips[n] = btoa(s) }))
+  const browser = { newContext: () => ({ newPage: () => page }), close() {} }
+  const modules = { playwright: { chromium: { launch: () => browser } }, path: { join: (...p) => p.join('/') }, './server.js': () => ({ close() { say('FERTIG') } }),
+    fs: { readFileSync: file => ({ toString: () => clips[file.split('/').pop().replace('.raw', '')] ?? '' }) } }
+  const code = await (await fetch('/pruefung/ablauf.js')).text()
+  say(`BEGINN ${navigator.userAgent}, getrennt ${crossOriginIsolated}, Kerne ${navigator.hardwareConcurrency}, ${location.search}`)
+  addEventListener('unhandledrejection', e => { say('ABBRUCH', e.reason?.message ?? e.reason); say('FERTIG') })
+  new Function('require', 'process', '__dirname', 'console', code)(n => modules[n], { argv: ['', '', location.port, 'clips'], env: options }, '', { log: say })
+})()
+</script>

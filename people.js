@@ -2,7 +2,7 @@
 const alike = (a, b) => a && b ? a.reduce((sum, x, i) => sum + x * b[i], 0) : -1
 // Gemessen am iPhone: eigene Stimme 0,43 bis 0,63, Stimmen anderer meist höchstens 0,27, im Prüfstand auch einmal 0,36.
 // Dazwischen entscheidet deshalb die Sprache mit. Die Stimme allein genügt nur, wenn sie eindeutig ist.
-const clear = 0.45, alone = 0.5, doubt = 0.36, recent = 8000
+const clear = 0.45, alone = 0.5, doubt = 0.36, near = 0.4, recent = 8000
 
 export class People {
   constructor(me) { this.me = me }
@@ -12,7 +12,9 @@ export class People {
   compare(print) { const own = alike(this.me, print); return { own, me: Math.max(own, alike(this.near?.print, print) - 0.08), partner: alike(this.other?.print, print) } }
 
   /** Nur bei eindeutiger Stimme, sonst undefined. */
-  sure({ me, partner }) {
+  sure({ me, partner }, foreign) {
+    // Über die AirPods klingt die eigene Stimme wie am Telefon: am iPhone 0,41 bis 0,49 statt 0,43 bis 0,63.
+    if (foreign && me >= near && me >= partner + 0.1) return 'ich'
     // Solange ich das Gegenüber noch nicht kenne, fehlt der Vergleich.
     if (me >= (this.other ? clear : alone) && me >= partner + 0.1) return 'ich'
     if (partner >= clear && partner >= me + 0.1) return 'partner'
