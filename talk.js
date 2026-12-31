@@ -48,14 +48,32 @@ export class Talk {
     if (!piece.pause && this.making > (this.guess ? 1 : 0) && this.sound.ahead() < 1) return
     const turn = this.turns.get(piece.id)
     if (!turn) return
+    // Das Stück aus der Pause zeigt, wo ein Satz endete. Es darf nicht von einem neueren verdrängt werden, bevor es verstanden ist.
+    if (turn.piece?.pause && !piece.pause && piece.length - turn.piece.length < 40) return
     turn.piece = piece
     // Eine Pause sagt mehr als ein Stück mitten im Wort. Der laufende Durchgang ist damit überholt.
     if (piece.pause && this.counter) Atomics.add(this.counter, 0, 1)
     this.pump()
   }
-  weiter({ id, at, still, tone }) { const turn = this.turns.get(id); if (turn) { turn.rests.set(at, { still, tone }); turn.stream?.resumed(turn.rests, turn.cut ?? turn.base) } }
-  tonfall({ id, length, tone }) { const turn = this.turns.get(id); if (turn) turn.tone = { length, tone } }
-  fertig({ id, tone, still }) { const turn = this.turns.get(id); if (turn) { turn.end = { tone, at: performance.now() - still * 1000 }; this.pump() } }
+  weiter({ id, at, still, tone, ahead }) { const turn = this.turns.get(id); if (turn) { if (turn.who === 'ich') this.scrap(); turn.rests.set(at, { still, tone, ahead }); turn.stream?.resumed(turn.rests, turn.cut ?? turn.base) } }
+  urteil({ ahead }) { this.judged?.(ahead) }
+  fertig({ id, tone, ahead, brief, still }) { const turn = this.turns.get(id); if (turn) { turn.end = { tone, ahead, brief, at: performance.now() - still * 1000 }; this.pump() } }
+  /** Ich bin wohl gleich fertig. Spreche ich doch weiter, bleibt es beim Lautsprecher: Zurückschalten würde das Mikrofon stören. */
+  gleich({ id }) {
+    const turn = this.turns.get(id)
+    if (turn?.who !== 'ich' || this.playing || this.sound.ahead() > 0) return
+    // Vorher messen, wie still es ist: Beim Umschalten schweigt das Mikrofon kurz.
+    if (this.sound.ear) { this.hush = this.sound.loudness; this.sound.route(this.sound.speaker) }
+    // Auch Übersetzung und Stimme entstehen schon. Spreche ich weiter, wird das verworfen.
+    const text = [...turn.held, turn.stream?.guess].filter(Boolean).join(' ')
+    this.scrap()
+    if (turn.stream?.guess) this.start(this.mine = { key: ++number, who: 'ich', text })
+  }
+  scrap() {
+    if (!this.mine) return
+    this.engine('drop', this.mine.key).catch(() => {})
+    this.mine = null
+  }
   fehler({ text }) { log(`Gehör: ${text}`) }
 
   /** Immer nur ein Durchgang zugleich, sonst staut sich veraltete Arbeit. */
@@ -89,14 +107,27 @@ export class Talk {
   async compare(turn, piece, sound) {
     const gap = turn.who === 'partner' && turn.stream?.gap
     if (!gap) return false
+    // Wo der Ort bekannt ist, zählt er ab dem letzten Schnitt.
+    turn.base = Math.max(piece.cut, turn.cut ?? 0)
+    if (gap.mark !== undefined) {
+      // Die leiseste Stelle suchen und fragen, ob es dort nach einem Satzende klang.
+      let least = Infinity
+      for (let at = Math.max(8, gap.from); at < Math.min(gap.to, sound.length / 512 - 20); at++) { let sum = 0; for (let i = (at - 1) * 512; i < (at + 2) * 512; i++) sum += sound[i] * sound[i]; if (sum < least) { least = sum; gap.at = at } }
+      turn.stream.tried = gap.mark
+      if (gap.at === undefined) return false
+      this.ears.postMessage({ do: 'judge', id: turn.id, at: turn.base + gap.at })
+      gap.ahead = await new Promise(done => { this.judged = done; setTimeout(done, 1500, 0) })
+      if (!(gap.ahead >= 0.5)) return false
+    }
     // Die Stille abziehen: Vom Neuen muss knapp eine Sekunde da sein.
-    const after = sound.subarray(gap.at * 512), fresh = after.length / 16000 - gap.still
-    if (fresh < 0.75) return !piece.pause
+    const after = sound.subarray(gap.at * 512), fresh = after.length / 16000 - gap.still + 0.13 // gap.at liegt vier Stücke nach dem letzten Wort
+    if (fresh < (gap.ahead >= 0.5 ? 0.3 : 0.6)) return !piece.pause
     const next = await this.engine('recognize', after, this.route(turn.who)[0], piece.pause || !this.counter ? undefined : Atomics.load(this.counter, 0))
     if (next.stale) return true
     // Bleibt es lange unklar, entscheidet wieder der ganze Ton.
     if (fresh > 2.5) gap.open = true
-    return turn.stream.follow(gap, next.text.split(/\s+/).filter(Boolean))
+    // Noch unklar? Dann beim nächsten Stück wieder nur das Neue verstehen, das geht viel schneller als alles noch einmal.
+    return turn.stream.follow(gap, next.text.split(/\s+/).filter(Boolean)) || !gap.open && !gap.mark && !piece.pause
   }
 
   async understand(turn, piece) {
@@ -172,7 +203,8 @@ export class Talk {
     this.guess = null
   }
   deliver(turn, text, over) {
-    const same = this.guess?.text === text ? this.guess : null
+    let same = this.guess?.text === text ? this.guess : null
+    if (turn.who === 'ich') { same = this.mine?.text === text ? this.mine : null; if (same) this.mine = null; else this.scrap() }
     if (turn.who === 'partner') { if (same) this.guess = null; else this.forget() }
     const job = same ? Object.assign(same, { turn, over: over ?? turn.end?.at ?? turn.heardAt, closed: performance.now(), end: turn.end }) : { key: ++number, who: turn.who, text, turn, over: over ?? turn.end?.at ?? turn.heardAt, closed: performance.now(), end: turn.end }
     this.start(job)
@@ -233,7 +265,8 @@ export class Talk {
     this.say(mine ? 'Das iPhone spricht für dich' : 'Übersetzung für dich', loud ? 'Bitte kurz warten.' : 'Du hörst sie im Ohr.', loud ? 'laut' : 'partner')
     // Laut Gesprochenes würde das Mikrofon sonst selbst wieder übersetzen.
     if (loud) this.ears.postMessage({ do: 'deaf', on: true })
-    const before = sound.loudness, switched = await sound.route(mine ? sound.speaker : sound.ear)
+    const before = mine && this.hush || sound.loudness, switched = await sound.route(mine ? sound.speaker : sound.ear)
+    this.hush = 0
     let first, peak = 0
     const said = []
     // Ein kleiner Vorrat fängt Schwankungen beim Rechnen ab. Bei Rückstand spricht die Stimme im Ohr etwas schneller.
@@ -257,7 +290,7 @@ export class Talk {
     if (!loud && sound.ahead() > 0) sound.until += 0.08
     job.parts.forEach(job.play)
     const watch = setInterval(() => { peak = Math.max(peak, sound.loudness) }, 30)
-    const { speed } = await job.voice
+    const { speed, seconds, silent } = await job.voice
     stock?.forEach(p => out(p))
     if (faster) out(new Float32Array(0), true)
     if (loud) await sound.silence()
@@ -275,7 +308,7 @@ export class Talk {
       log(`Aus dem Lautsprecher kam nichts an (${was.toFixed(0)} dB), noch einmal gesprochen: ${rise().toFixed(0)} dB`)
     }
     clearInterval(watch)
-    log(`${job.who} (ich ${turn.alike?.me.toFixed(2)}, Gegenüber ${turn.alike?.partner.toFixed(2)}, ${turn.why}), ${job.text.split(/\s+/).length} Wörter, ${job.end ? `Pause ${Math.round(job.closed - job.over)}, Tonfall ${job.end.tone?.toFixed(2)}` : 'mitten im Reden'}, Durchgang bis ${Math.round(turn.took)}, Übersetzung ${job.moved}, Umschalten ${switched}, Ton nach ${Math.round(first - job.over)} ms, ${speed.toFixed(1)}-fach, Vorrat ${sound.ahead().toFixed(1)} s${loud ? `, Mikrofon ${rise().toFixed(0)} dB lauter` : ''}, ${sound.context.state}`)
+    log(`${job.who} (ich ${turn.alike?.me.toFixed(2)}, Gegenüber ${turn.alike?.partner.toFixed(2)}, ${turn.why}), ${job.text.split(/\s+/).length} Wörter, ${job.end ? `Pause ${Math.round(job.closed - job.over)}, Tonfall ${job.end.tone?.toFixed(2)}, vorausgeahnt ${job.end.ahead?.toFixed(2)}/${job.end.brief?.toFixed(2) ?? '–'}` : 'mitten im Reden'}, Durchgang bis ${Math.round(turn.took)}, Übersetzung ${job.moved}, Umschalten ${switched}, Ton nach ${Math.round(first - job.over)} ms, ${speed.toFixed(1)}-fach, ${seconds?.toFixed(1)} s lang${silent ? `, ${silent}-mal stumm begonnen` : ''}, Vorrat ${sound.ahead().toFixed(1)} s${loud ? `, Mikrofon ${rise().toFixed(0)} dB lauter` : ''}, ${sound.context.state}`)
     if (!this.running) return
     if (loud) {
       await wait(0.15)

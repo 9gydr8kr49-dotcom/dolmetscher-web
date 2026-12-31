@@ -201,7 +201,9 @@ export class Sound {
     }).finally(() => { this.arming = null })
   }
 
-  async route(device) {
+  /** Nie zwei Wechsel zugleich. */
+  route(device) { return this.routing = (this.routing ?? Promise.resolve()).then(() => this.move(device)) }
+  async move(device) {
     if (!device || this.current?.deviceId === device.deviceId) return 0
     const begin = performance.now()
     for (let i = 0; ; i++) {

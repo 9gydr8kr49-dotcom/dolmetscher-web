@@ -78,14 +78,30 @@ export class Stream {
     const text = this.left
     if (!text.length || !ends(text.at(-1)) || isOpen(this.whole(text), this.language)) return
     // Kleine Pausen danach liegen schon im neuen Satz.
-    const last = this.pauses.findLast(p => p.still >= Math.max(0.5, (this.longest ?? 0) - 0.1))
-    if (!last || !(last.tone >= 0.9) || last.open || !same(last.words.slice(-text.length), text)) return
+    const last = this.pauses.findLast(p => p.still >= Math.max(p.ahead >= 0.5 ? 0.3 : 0.5, (this.longest ?? 0) - 0.1))
+    if (!last) return this.stuck
+    if (!(last.ahead >= 0.35) || last.open || !same(last.words.slice(-text.length), text)) return
     return last
+  }
+  /** Ohne hörbare Pause: Der Satz klingt im Text fertig, und seit über einer Sekunde kommt trotz weiterer Sprache kein Wort
+   *  dazu. Das Satzende liegt irgendwo zwischen dem letzten Durchgang ohne und dem ersten mit allen Wörtern. */
+  get stuck() {
+    const passes = this.passes ?? [], count = passes.at(-1)?.count
+    let first = passes.length - 1
+    while (first > 0 && passes[first - 1].count === count) first--
+    if (first < 1 || passes.at(-1).at - passes[first].at < 26 || this.tried === passes[first].at) return
+    return { from: passes[first - 1].at, to: passes[first].at + 12, mark: passes[first].at, still: 0 }
   }
   /** `next`: die ersten Wörter nach der Pause. Ist es ein neuer Satz, gilt der davor als beendet. */
   follow(last, next) {
+    // Ein einzelnes Wort wird zu leicht falsch verstanden: „Dale“ statt „Dado que“.
     if (next.length < 2) return false
-    if (goesOn(this.left, next, this.language)) { last.open = true; return false }
+    if (goesOn(this.left, next, this.language)) {
+      // Ganz kurze Stücke werden leicht falsch verstanden. Erst beim zweiten Mal glauben, dass der Satz weitergeht.
+      if (last.doubt) last.open = true
+      last.doubt = true
+      return false
+    }
     this.use(this.whole(this.left), last.at)
     const tail = this.left.slice(-4)
     this.cut(last.at)
@@ -93,7 +109,12 @@ export class Stream {
     return true
   }
 
-  whole(words) { return [...this.kept, ...words].join(' ') }
+  whole(words) {
+    const all = [...this.kept, ...words]
+    // „… mit meiner Arbeit. Meine Familie“ ist eine Aufzählung, der Punkt kam nur von der Atempause.
+    for (let i = 2; i < all.length - 1; i++) if (/\p{L}\.$/u.test(all[i]) && isList(all.slice(0, i + 1), all[i + 1])) { all[i] = all[i].slice(0, -1) + ','; all[i + 1] = all[i + 1].toLowerCase() }
+    return all.join(' ')
+  }
 
   /** Mitten in einem langen Satz den Ton bis zu einer Atempause weglegen, sonst dauert jeder Durchgang immer länger. */
   settle(all, words, length) {

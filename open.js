@@ -7,8 +7,8 @@ const words = {
 // Wer so beginnt und noch kein Komma gesetzt hat, ist noch nicht beim Hauptsatz: „Wenn ich es schwingen lasse.“
 const begins = {
   de: 'wenn weil dass ob obwohl während bevor nachdem als falls damit',
-  en: 'if because although though while before after unless since when which who whose',
-  es: 'si porque aunque mientras cuando antes después que como',
+  en: 'if because although though while before after unless since when which who whose given due despite except',
+  es: 'si porque aunque mientras cuando antes después que como dado debido pues mediante excepto salvo',
 }
 // „Aus einem Meter Höhe.“ kann der Anfang eines Satzes sein, „Mit Karte.“ ist eine ganze Antwort. Das zeigt erst die Stille danach.
 const places = {

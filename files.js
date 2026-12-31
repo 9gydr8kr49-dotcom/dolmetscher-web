@@ -2,7 +2,7 @@
 import { needed } from './languages.js'
 const store = 'modelle-2'
 // Die Zahl erhöhen, sobald sich das Verzeichnis ändert, sonst gilt auf dem Gerät weiter das alte.
-const list = 'models/index.json?17'
+const list = 'models/index.json?18'
 let index
 
 async function part(path) {

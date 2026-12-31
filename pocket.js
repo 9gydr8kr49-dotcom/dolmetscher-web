@@ -37,7 +37,7 @@ export async function loadVoice(ort, language, progress, options = {}) {
       // Kurze Antworten klingen sonst abgeschnitten.
       engine.bundle.model_recommended_frames_after_eos = text.split(/\s+/).length < 5 ? 5 : usual
       const begin = performance.now()
-      let first, seconds = 0
+      let first, seconds = 0, silent = 0
       const words = text.split(/\s+/).length, seed = engine.options.seed
       const make = give => engine.generate(text, 'ich', { maxFrames: 25 + 10 * words, firstChunkFrames: 2, deliveryFrames: 6, onChunk: give })
       const give = sound => { first ??= Math.round(performance.now() - begin); seconds += sound.length / 24000; onsound(sound) }
@@ -46,10 +46,17 @@ export async function loadVoice(ort, language, progress, options = {}) {
       if (words > 4) {
         for (const other of [seed, seed + 3, seed + 10]) {
           const before = seconds
+          let held = [], length = 0, mute = false
           engine.options.seed = other
           stopped = false
-          await make(give)
-          if (stopped || seconds - before >= least) break
+          await make(sound => {
+            if (!held) return give(sound)
+            if (mute) return
+            // Ganz selten bleibt die Stimme stumm und findet dann auch kein Ende. Nach 1,2 s ohne Ton von vorn beginnen.
+            held.push(sound.slice()); length += sound.length / 24000
+            if (voiced(held) > 0.04) { held.forEach(give); held = null } else if (length > 1.2) { mute = true; silent++; engine.stop() }
+          })
+          if (stopped || !mute && seconds - before >= least) break
         }
         engine.options.seed = seed
       } else {
@@ -73,7 +80,7 @@ export async function loadVoice(ort, language, progress, options = {}) {
         engine.options.seed = seed
         if (!sent) best.forEach(give)
       }
-      return { first, seconds, speed: seconds * 1000 / (performance.now() - begin) }
+      return { first, seconds, silent, speed: seconds * 1000 / (performance.now() - begin) }
     },
   }
 }

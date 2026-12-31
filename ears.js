@@ -9,15 +9,16 @@ import { createSmartTurnFeatureExtractor } from './vendor/turn-features.js'
 ort.env.wasm.wasmPaths = new URL('./vendor/', import.meta.url).href
 ort.env.wasm.numThreads = 1
 const block = 512, rate = 16000, seconds = blocks => blocks * block / rate
-const rules = { lead: 0.35, pause: 0.16, twice: 0.6, every: 0.4, first: 1, mineEvery: 5, end: 0.35, whole: 1.3, torn: 1.6, unsure: 2, openEnd: 3.5, thinking: 2.5, shortest: 0.3 }
+const rules = { lead: 0.35, pause: 0.16, twice: 0.6, every: 0.4, first: 1, mineEvery: 5, end: 0.35, sure: 0.8, whole: 1.3, torn: 1.6, unsure: 2, openEnd: 3.5, thinking: 2.5, shortest: 0.3 }
 
 const tone = createSmartTurnFeatureExtractor()
-let vad, print, turn, h, c
+let vad, print, turn, head, h, c
 const loading = (async () => {
   const open = async name => { const data = await bytes(name), session = await ort.InferenceSession.create(data, { executionProviders: ['wasm'] }); release(data); return session }
   vad = await open('vad.onnx')
   print = await open('stimme.onnx')
-  turn = await open('satzende.onnx')
+  turn = await open('satzende-2.onnx')
+  head = new Float32Array((await bytes('satzende-2.kopf')).buffer)
   fresh()
 })()
 function fresh() { h = new ort.Tensor('float32', new Float32Array(128), [2, 1, 64]); c = new ort.Tensor('float32', new Float32Array(128), [2, 1, 64]) }
@@ -30,6 +31,8 @@ async function imprint(sound) {
 }
 
 const join = parts => { const all = new Float32Array(parts.length * block); parts.forEach((p, i) => all.set(p, i * block)); return all }
+/** Gezählt in Blöcken: jetzt, und wann zuletzt ein Satz zu Ende war. */
+let clock = 0, ended = -1e4
 let past = [], speech = null, deaf = false, reading = false, number = 0
 
 /** Das Mikrofon des iPhones ist ohne Aufbereitung sehr leise. Der Lauteste der letzten Sekunden gibt das Maß vor.
@@ -46,6 +49,7 @@ function louder(sound) {
 /** `parts` ist alles, was noch nicht übersetzt ist. In jeder kleinen Pause und sonst alle `every` Sekunden geht es zum
  *  Verstehen. Wer fertig ist, zeigt erst die längere Stille („fertig“). */
 async function hear(sound) {
+  clock++
   if (deaf) return
   const result = await vad.run({ x: new ort.Tensor('float32', louder(sound), [1, block]), h, c })
   h = result.new_h; c = result.new_c
@@ -55,27 +59,33 @@ async function hear(sound) {
     past.push(sound)
     if (seconds(past.length) > rules.lead) past.shift()
     run = talking ? run + 1 : 0
-    if (run >= 3) { speech = { id: ++number, parts: past, flags: past.map((_, i) => i >= past.length - run), cut: 0, voiced: run, quiet: 0, sent: 0 }; past = []; run = 0; postMessage({ event: 'spricht', id: number }) }
+    if (run >= 3) { speech = { id: ++number, parts: past, flags: past.map((_, i) => i >= past.length - run), cut: 0, voiced: run, quiet: 0, sent: 0, fresh: clock - ended > 3 / 0.032 }; past = []; run = 0; postMessage({ event: 'spricht', id: number }) }
     return
   }
   speech.parts.push(sound); speech.flags.push(talking)
   if (talking) {
     speech.voiced++
-    if (speech.quiet) speech.passed = speech.twice = false
-    if (seconds(speech.quiet) >= 0.4) postMessage({ event: 'weiter', id: speech.id, at: speech.cut + speech.parts.length - 1 - speech.quiet + 4, still: seconds(speech.quiet), tone: speech.over })
+    if (speech.quiet) speech.passed = speech.twice = speech.early = false
+    if (seconds(speech.quiet) >= 0.3) postMessage({ event: 'weiter', id: speech.id, at: speech.cut + speech.parts.length - 1 - speech.quiet + 4, still: seconds(speech.quiet), tone: speech.over, ahead: speech.ahead })
+    // Klang es davor nach einem Satzende, zeigen schon die ersten Silben danach, ob wirklich ein neuer Satz beginnt.
+    if (seconds(speech.quiet) >= 0.3 && speech.ahead >= 0.35) speech.next = { at: speech.cut + speech.parts.length + 10, left: 3 }
     speech.quiet = 0
-    speech.verdict = speech.over = undefined; speech.late = false
+    speech.verdict = speech.over = speech.ahead = speech.brief = undefined; speech.late = false
   } else speech.quiet++
   const still = seconds(speech.quiet)
   if (seconds(speech.voiced) < rules.shortest) { if (still > rules.end) drop(); return }
-  if (still >= rules.pause && !speech.passed) { speech.passed = true; await give(speech.parts.length - speech.quiet + 4) }
+  if (speech.next && speech.cut + speech.parts.length >= speech.next.at) { if (--speech.next.left) speech.next.at += 10; else speech.next = undefined; await give() }
+  else if (still >= rules.pause && !speech.passed) { speech.passed = true; await give(speech.parts.length - speech.quiet + 4) }
   // Direkt am Wortende setzt die Erkennung oft ein Komma statt des Punkts. Mit mehr Stille dahinter hört sie es richtig.
   else if (still >= rules.twice && !speech.twice && speech.verdict && speech.verdict !== 'ganz') { speech.twice = true; await give(speech.parts.length - speech.quiet + 4) }
   else if (talking && seconds(speech.parts.length) >= rules.first && seconds(speech.parts.length - speech.sent) >= (speech.who === 'ich' ? rules.mineEvery : rules.every)) await give()
+  // Zweimal vorausahnen, ob der Satz zu Ende ist: gleich nach dem Wortende und mit etwas mehr Stille noch einmal.
+  if (still >= 0.25 && !speech.early) { speech.early = true; await foresee(speech) }
   if (still >= rules.end) {
-    // Mit etwas mehr Stille urteilt der Tonfall sicherer als in der ersten kleinen Pause.
-    if (!speech.late) { speech.late = true; if (!(speech.over >= 0.9)) speech.over = await complete(join(speech.parts)) }
-    if (still >= needed(speech)) { postMessage({ event: 'fertig', id: speech.id, tone: speech.over, still }); drop() }
+    if (!speech.late && still >= 0.5) { speech.late = true; await foresee(speech) }
+    if (still >= needed(speech)) { postMessage({ event: 'fertig', id: speech.id, tone: speech.over, ahead: speech.ahead, brief: speech.fresh ? speech.brief : undefined, still }); ended = clock; drop() }
+    // Meine Übersetzung kommt gleich aus dem Lautsprecher. Er wird schon umgeschaltet, das spart eine halbe Sekunde.
+    else if (still >= rules.sure && speech.who === 'ich' && speech.verdict === 'ganz' && speech.over >= 0.8 && !speech.soon) { speech.soon = true; postMessage({ event: 'gleich', id: speech.id }) }
   }
 }
 /** Orte zählen ab Beginn des Sprechens, damit sie auch nach einem Schnitt noch stimmen. */
@@ -83,13 +93,16 @@ async function give(pause) {
   const { id, cut, parts, voiced } = speech, sound = join(parts)
   speech.sent = parts.length
   postMessage({ event: 'stück', id, cut, length: parts.length, pause, sound, print: !speech.sure && (seconds(voiced) > 0.8 || pause) ? await imprint(sound.slice(-6 * rate)) : undefined })
-  // Der Tonfall kommt nach, während der Text schon entsteht.
-  if (pause && speech.who !== 'ich') postMessage({ event: 'tonfall', id, length: parts.length, tone: speech.over = await complete(sound) })
 }
 /** So lange muss es still sein, bis ein Satz als beendet gilt. Tonfall und Text allein genügen nie: „Ich gehe am Strand
  *  entlang“ klingt fertig, und nach dem Luftholen kommt „bevor ich zur Arbeit gehe“. Wer mitten im Satz lange Pausen
  *  macht, bekommt mehr Zeit (`patience`). */
-function needed(speech) { return Math.max(silence(speech), speech.patience ?? 0) }
+function needed(speech) {
+  // Stimme und Text sagen beide „fertig“: Dann genügt weniger Stille, es sei denn, diese Person macht lange Atempausen.
+  // In einem Gespräch sind Sätze kurz. Deshalb gilt für den ersten Satz nach einer Unterbrechung ein eigener Maßstab.
+  if (speech.verdict === 'ganz' && (speech.ahead >= (speech.who === 'ich' ? 0.5 : 0.35) || speech.who === 'partner' && speech.fresh && !speech.cut && speech.brief >= 0.75)) return Math.min(rules.whole, Math.max(rules.sure, (speech.patience ?? 0) - 0.3))
+  return Math.max(silence(speech), speech.patience ?? 0)
+}
 function silence({ over, verdict }) {
   if (over < 0.1) return rules.thinking
   if (!verdict) return rules.torn
@@ -98,9 +111,30 @@ function silence({ over, verdict }) {
 }
 
 /** Wie wahrscheinlich ist der Satz am Tonfall zu Ende? Zählt die letzten acht Sekunden. */
-async function complete(sound) {
-  const features = tone.extract(sound.slice(-128000).map(x => x * 0.5 / top))
-  return (await turn.run({ [turn.inputNames[0]]: new ort.Tensor('float32', features, [1, 80, 800]) }))[turn.outputNames[0]].data[0]
+async function foresee(speech) {
+  const { ahead, brief } = await ending(join(speech.parts), speech.quiet, speech), mix = (old, now) => old === undefined ? now : (old + now) / 2
+  speech.ahead = mix(speech.ahead, ahead)
+  speech.brief = mix(speech.brief, brief)
+}
+/** `quiet`: so viele Blöcke Stille stehen am Ende von `all`. */
+async function ending(everything, quiet, speech) {
+  const sound = everything.slice(-128000)
+  let peak = 0.001
+  for (const x of sound) peak = Math.max(peak, Math.abs(x))
+  const all = await turn.run({ [turn.inputNames[0]]: new ort.Tensor('float32', tone.extract(sound.map(x => x * 0.5 / peak)), [1, 80, 800]) })
+  // Der eigene Kopf (Tools/satzende) urteilt über dieselbe innere Darstellung viel sicherer als der mitgelieferte. Er sieht
+  // das Ganze, die letzten 0,6 s und 0,2 s Sprache und die Stille danach.
+  const width = 384, times = all.layer_norm_8_DequantizeLinear_Output.data, over = 400 - Math.round(seconds(quiet) * 50)
+  const looks = [[0, 0, 1, all.sum_1_DequantizeLinear_Output.data], [1, over - 30, over, times], [2, over - 10, over, times], [3, over + 2, 400, times]]
+  // Drei Köpfe: einer aus vorgelesenen Sätzen, einer auch aus Gesprächen und halligen Räumen. Beide müssen zustimmen, der
+  // zweite etwas weniger. Der dritte kennt auch kurze Sätze.
+  const [read, free, brief] = [0, 4 * width + 1, 8 * width + 2].map(start => {
+    let sum = head[start + 4 * width]
+    for (const [part, from, to, data] of looks) for (let t = from; t < to; t++) for (let i = 0; i < width; i++) sum += data[t * width + i] * head[start + part * width + i] / (to - from)
+    return 1 / (1 + Math.exp(-sum))
+  })
+  if (speech) speech.over = Math.max(speech.over ?? 0, all[turn.outputNames[0]].data[0])
+  return { ahead: Math.min(read, free + 0.1), brief }
 }
 let run = 0
 function drop() { past = speech ? speech.parts.slice(-10) : []; speech = null; run = 0 }
@@ -110,10 +144,16 @@ const work = {
   hear: ({ sound }) => hear(sound),
   // Nach dem Verstehen: Klingt der Satz vollständig oder geht er wohl weiter?
   verdict: ({ id, verdict, who, sure, patience }) => { if (speech?.id === id) { speech.patience = patience; speech.who = who; speech.sure = sure; if (speech.passed) speech.verdict = verdict } },
+  // Klang es an dieser Stelle nach einem Satzende, obwohl kaum eine Pause zu hören war?
+  judge: async ({ id, at }) => {
+    if (speech?.id !== id || at - speech.cut < 20) return postMessage({ event: 'urteil', id, at, ahead: 0 })
+    const still = Array.from({ length: 10 }, () => Float32Array.from({ length: block }, () => (Math.random() - 0.5) * top * 0.004))
+    postMessage({ event: 'urteil', id, at, ahead: (await ending(join([...speech.parts.slice(0, at - speech.cut), ...still]), 10)).ahead })
+  },
   // Bis hierhin ist alles übersetzt.
   cut: ({ id, at }) => { if (speech?.id === id && at > speech.cut) { const n = at - speech.cut; speech.parts.splice(0, n); speech.flags.splice(0, n); speech.voiced = speech.flags.filter(Boolean).length; speech.cut = at; speech.sent = Math.max(0, speech.sent - n) } },
   // Solange das iPhone selbst laut spricht, nicht zuhören.
-  deaf: ({ on }) => { deaf = on; if (on) { if (speech) postMessage({ event: 'fertig', id: speech.id, tone: 0, still: 0 }); speech = null; past = []; run = 0 } else fresh() },
+  deaf: ({ on }) => { deaf = on; if (on) { if (speech) postMessage({ event: 'fertig', id: speech.id, tone: 0, still: 0 }); speech = null; past = []; run = 0 } else { ended = -1e4; fresh() } },
   // Beim Vorlesen nur melden, ob gerade gesprochen wird.
   read: ({ on }) => { reading = on; speech = null; past = []; run = 0; fresh() },
   imprint: async ({ sound, id }) => postMessage({ event: 'stimme', id, print: await imprint(sound) }),

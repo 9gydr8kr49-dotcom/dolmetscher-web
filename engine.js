@@ -110,11 +110,24 @@ async function encodeVoice(recorded, clean, language) {
 }
 
 const useVoice = async ({ data }) => { await speech.use(data); return {} }
-const speak = (text, id) => speech.speak(text, sound => postMessage({ sound, id }))
+let current
+async function speak(text, id) {
+  if (dropped.has(id)) return { speed: 0 }
+  current = id
+  try { return await speech.speak(text, sound => postMessage({ sound, id })) } finally { current = undefined }
+}
+/** Vorbereitetes, das doch nicht gebraucht wird, weil ich weiterspreche. */
+const dropped = new Set()
 
 const work = { loadASR, loadMT, loadTTS, recognize, recognizeEither, share, translate, encodeVoice, useVoice, speak, about: () => ({ threads: ort.env.wasm.numThreads, memory: memories.map(m => m.buffer.byteLength >> 20) }) }
 let queue = Promise.resolve()
 onmessage = ({ data: { id, name, args } }) => {
+  if (name === 'drop') {
+    dropped.add(args[0])
+    if (current === args[0]) speech.stop()
+    postMessage({ id, result: {} })
+    return
+  }
   queue = queue.then(async () => {
     const begin = performance.now()
     try {
