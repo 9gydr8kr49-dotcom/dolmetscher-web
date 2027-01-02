@@ -8,7 +8,7 @@ import { log, copyLog, lastLines } from './log.js'
 import { background } from './background.js'
 
 const wait = seconds => new Promise(done => setTimeout(done, seconds * 1000))
-const version = 'Prototyp 20'
+const version = 'Prototyp 21'
 const mine = `stimme-${partner.code}`
 let engine, whisper, ears, sound, talk, people, meter, guard, idle, computing = false, step = false
 
@@ -84,7 +84,7 @@ async function load(first) {
 
 /** Nur das Gehör. Mehr braucht es zum Einrichten nicht, das spart viel Speicher. */
 async function prepareEars() {
-  ears = new Worker('ears.js?27&mb=256', { type: 'module' })
+  ears = new Worker('ears.js?28&mb=256', { type: 'module' })
   await new Promise((done, fail) => {
     ears.onmessage = ({ data }) => data.event === 'bereit' ? done() : fail(new Error(data.text))
     ears.onerror = event => fail(new Error(event.message || 'Gehör gestoppt'))
@@ -355,6 +355,7 @@ async function engage() {
   await sound.route(sound.rest)
   if (sound.foreign) log('Gespräch läuft mit dem Mikrofon der AirPods')
   sound.alive = performance.now()
+  sound.watched = sound.mute = undefined
   guard = setInterval(() => sound.watch(), 500)
   $('list').replaceChildren()
   talk = new Talk({ engine, whisper, ears, sound, people, partner, leave: () => { rest(); home() } })

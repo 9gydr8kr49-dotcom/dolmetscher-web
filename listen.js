@@ -3,6 +3,7 @@ const phases = 64
 registerProcessor('listen', class extends AudioWorkletProcessor {
   constructor({ processorOptions }) {
     super()
+    this.port.onmessage = () => { this.over = true }
     this.ratio = sampleRate / (processorOptions?.rate ?? 16000)
     this.half = Math.ceil(12 * this.ratio)
     this.past = new Float32Array(0)
@@ -17,6 +18,7 @@ registerProcessor('listen', class extends AudioWorkletProcessor {
     }))
   }
   process([[sound]]) {
+    if (this.over) return false
     if (!sound) return true
     const { half, ratio, past } = this, data = new Float32Array(past.length + sound.length)
     data.set(past); data.set(sound, past.length)

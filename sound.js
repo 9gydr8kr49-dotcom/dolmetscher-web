@@ -57,6 +57,8 @@ export class Sound {
   onsound = () => {}
   loudness = 0
   nodes = new Set()
+  /** Wer die 16000er Stücke außerdem bekommt. */
+  others = new Set()
 
   /** Muss beim Antippen aufgerufen werden. */
   async open() {
@@ -143,7 +145,7 @@ export class Sound {
         const pinned = this.pinned || await this.pin()
         if (await this.route(this.ear) >= 0) {
           for (let i = 0; i < 6 && !this.foreign; i++) await wait(0.1)
-          if (!this.foreign) { told.push(`gemerkt${pinned ? '' : ' (Mikrofon nicht festgehalten)'}`); return }
+          if (!this.foreign) { told.push(`gemerkt${pinned ? '' : ' (Mikrofon nicht festgehalten)'}`); told.push(await this.flows()); return }
         }
         told.push('gemerkter Weg hält nicht mehr')
       }
@@ -162,7 +164,7 @@ export class Sound {
         if (result === 'hält') { await this.route(this.speaker); result = await this.holds() }
         told.push(`${way}${pinned ? '' : ' (Mikrofon nicht festgehalten)'}: ${result}, ${this.context.sampleRate} Hz`)
         if (this.closed) return
-        if (result === 'hält') { Sound.choose(way); return }
+        if (result === 'hält') { Sound.choose(way); told.push(await this.flows()); return }
       }
       const mode = Sound.plain.echoCancellation
       Sound.choose('wechsel')
@@ -182,6 +184,8 @@ export class Sound {
   async holds() {
     if (await this.route(this.ear) < 0) return 'Umschalten ging nicht'
     for (let i = 0; i < 9; i++) { if (this.foreign) return 'Mikrofon springt auf die AirPods'; await wait(0.1) }
+    // Ein stummes Mikrofon hört auch den Messton nicht und sähe aus wie ein guter Weg.
+    await this.flows()
     const tone = async () => {
       const heard = [], end = this.tap(16000, part => heard.push(part))
       await wait(0.3)
@@ -196,7 +200,16 @@ export class Sound {
     if (rise > 15 && rise < 40) rise = Math.min(rise, await tone())
     if (this.foreign) return 'Mikrofon springt auf die AirPods'
     if (rise > 15) return `Ton kommt aus dem Lautsprecher (${rise.toFixed(0)} dB)`
-    return this.loudness > 0 ? 'hält' : 'Mikrofon stumm'
+    return performance.now() - this.alive < 500 ? 'hält' : 'Mikrofon stumm'
+  }
+  /** Nach dem Wechsel zurück auf die AirPods verstummte das Mikrofon am iPhone (Protokoll vom 02.01.). Das Gespräch beginnt
+   *  deshalb erst, wenn wieder etwas ankommt. */
+  async flows() {
+    const since = performance.now()
+    this.alive = since
+    this.watched = this.mute = undefined
+    while (!this.closed && performance.now() - since < 12000) { await wait(0.05); if (this.alive > since && !this.reviving) break; this.watch() }
+    return `Mikrofon liefert nach ${Math.round(performance.now() - since)} ms`
   }
   /** Kurzer leiser Ton zum Messen, im Ohr heißt er zugleich: Es geht los. */
   chime() {
@@ -214,6 +227,8 @@ export class Sound {
     let raw = plain
     // Kennt die Seite das Mikrofon schon, gleich dieses. Der Umweg über „irgendeins“ schaltet sonst das der AirPods ein.
     if (Sound.known) await this.microphone({ ...plain, deviceId: { exact: Sound.known } }).catch(error => { if (error.refused) throw error; Sound.known = undefined })
+    // Ist es gleich das richtige, genügt das. Jedes weitere Öffnen macht das iPhone mehrere Sekunden taub.
+    if (Sound.known && !this.foreign) return { ...plain, deviceId: { exact: Sound.known } }
     if (!Sound.known) await this.microphone(true)
     for (let i = 0; i < 2 && !this.closed && !(i && Sound.jumps > 1); i++) {
       const inputs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput')
@@ -290,15 +305,18 @@ export class Sound {
     this.source?.disconnect()
     this.source = this.context.createMediaStreamSource(this.stream)
     this.loudness = 0
-    this.blocks = 0
+    this.blocks = this.counted = 0
+    this.hearing = false
     this.tap(16000, sound => {
       this.blocks++
       let sum = 0
       for (const x of sound) sum += x * x
       this.loudness = Math.sqrt(sum / sound.length)
-      if (sum > 0) this.alive = performance.now()
+      if (sum > 0) { this.alive = performance.now(); this.counted = this.blocks }
       this.onsound(sound)
+      for (const use of this.others) use(sound)
     })
+    this.hearing = true
   }
 
   /** Ein echtes Mikrofon rauscht immer ein wenig. Genau null heißt: Es kommt nichts an. Das Ergebnis steht im Protokoll. */
@@ -308,10 +326,30 @@ export class Sound {
     return `nichts (${this.context.state}, ${this.blocks} Blöcke, ${track.readyState}${track.muted ? ', stumm geschaltet' : ''}${this.broken ? ', Umrechner gestoppt' : ''})`
   }
 
-  /** Schaltet das iPhone das Mikrofon mitten im Gespräch stumm, kommt nur noch genau null an. Dann neu öffnen. */
+  /** Schaltet das iPhone das Mikrofon mitten im Gespräch stumm, kommt nur noch genau null an oder gar nichts mehr.
+   *  Zuerst nur neu anschließen, das kostet nichts. Erst wenn das nicht hilft, neu öffnen, das dauert am iPhone Sekunden. */
   watch() {
     this.jump()
-    if (performance.now() - this.alive < 2000) return
+    const now = performance.now(), gap = now - (this.watched ?? now)
+    this.watched = now
+    if (this.reviving) return
+    // Stand die ganze Seite still, konnte auch kein Ton ankommen. Das ist kein Ausfall des Mikrofons.
+    if (gap > 1500) { log(`Seite stand ${Math.round(gap)} ms still`); this.alive = Math.max(this.alive, now - 300); return }
+    // Während Safari umschaltet, schweigt das Mikrofon immer, am iPhone bis zu vier Sekunden, und kommt von selbst wieder
+    // (Tonprüfung vom 02.01.: 46 von 46). Prototyp 20 hielt das für einen Ausfall und öffnete neu. Erst das machte taub.
+    if (this.turning) { this.alive = now; return }
+    const silent = now - this.alive
+    if (this.mute && silent < 500) { log(`Mikrofon ist nach ${Math.round(this.alive - this.mute.since)} ms wieder da, ohne neu zu öffnen`); this.mute = undefined }
+    if (silent > 2500 && !this.mute) {
+      this.mute = { since: this.alive }
+      log(`Mikrofon schweigt, ${this.blocks - (this.counted ?? 0)} leere Blöcke, Ausgang ${this.current?.label ?? '?'}, ${Math.round(now - (this.switched ?? now))} ms nach dem Umschalten: neu angeschlossen`)
+      this.nodes.forEach(node => { node.port.onmessage = null })
+      this.nodes.clear()
+      this.awake()
+      return this.listen()
+    }
+    if (silent < 5000) return
+    this.mute = undefined
     const track = this.stream.getAudioTracks()[0]
     return this.revive(`Mikrofon liefert nichts mehr (${this.context.state}, ${track.readyState}${track.muted ? ', stumm geschaltet' : ''})`)
   }
@@ -319,6 +357,8 @@ export class Sound {
     if (this.closed || this.reviving) return
     this.reviving = true
     const track = this.stream.getAudioTracks()[0], since = performance.now()
+    // Verstummte es durch das Zurückschalten, geschieht das wohl jedes Mal. Dann künftig nicht erst darauf warten.
+    if (since - this.switched < 7000 && this.current === this.ear && !this.dies) { this.dies = true; log('Künftig nach jedem Zurückschalten gleich neu öffnen') }
     log(`${reason}, wird neu geöffnet`)
     try {
       await this.awake()
@@ -338,18 +378,22 @@ export class Sound {
     } catch (error) { log(`Mikrofon ließ sich nicht neu öffnen: ${error.message}`) }
     // Klappt es nicht gleich, in einigen Sekunden noch einmal.
     this.alive = Math.max(this.alive, performance.now())
+    this.watched = performance.now()
     this.reviving = false
   }
 
   /** Hört zusätzlich mit einer anderen Abtastrate mit. Gibt eine Funktion zum Beenden zurück. */
   tap(rate, use) {
+    // Am Mikrofon selbst nichts an- und abstecken, solange das Gehör daran hängt.
+    if (rate === 16000 && this.hearing) { this.others.add(use); return () => this.others.delete(use) }
     const node = new AudioWorkletNode(this.context, 'listen', { numberOfOutputs: 0, processorOptions: { rate } })
     node.port.onmessage = ({ data }) => use(data)
     node.onprocessorerror = () => { this.broken = true }
     this.source.connect(node)
     // Ohne Verweis räumt der Browser den Knoten irgendwann weg.
     this.nodes.add(node)
-    return () => { this.nodes.delete(node); node.port.onmessage = null; try { this.source.disconnect(node) } catch {} }
+    // Nicht abstecken, nur beenden: In Safari verstummte danach vermutlich auch das Gehör (Protokoll vom 02.01.).
+    return () => { this.nodes.delete(node); node.port.onmessage = null; node.port.postMessage('ende') }
   }
 
   /** Bereitet das Umschalten vor. Kostet 0,2 s und stört nicht, deshalb schon auf Verdacht. */
@@ -372,6 +416,10 @@ export class Sound {
     try { return await this.turn(device, begin, again) } finally { this.moving = false }
   }
   async turn(device, begin, again) {
+    this.turning = true
+    try { return await this.aim(device, begin, again) } finally { this.turning = false; this.alive = Math.max(this.alive ?? 0, performance.now() - 200) }
+  }
+  async aim(device, begin, again) {
     for (let i = 0; ; i++) {
       try { await this.arm(); await this.switcher.setSinkId(['offen', 'sprachmodus'].includes(Sound.way) && device === this.ear ? '' : device.deviceId); break } catch (error) {
         // Ohne AirPods gibt es ohnehin nur den Lautsprecher.
@@ -380,8 +428,10 @@ export class Sound {
         await wait(0.15)
       }
     }
+    const back = this.current === this.speaker && device === this.ear
     this.current = device
-    if (again) await this.reopen()
+    this.switched = performance.now()
+    if (again || (this.dies && back)) await this.reopen()
     await this.awake()
     // Gleich nach dem Umschalten verschluckt das iPhone den Anfang.
     this.until = Math.max(this.until ?? 0, this.context.currentTime + 0.25)
