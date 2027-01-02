@@ -8,9 +8,9 @@ import { log, copyLog, lastLines } from './log.js'
 import { background } from './background.js'
 
 const wait = seconds => new Promise(done => setTimeout(done, seconds * 1000))
-const version = 'Prototyp 19'
+const version = 'Prototyp 20'
 const mine = `stimme-${partner.code}`
-let engine, whisper, ears, sound, talk, people, meter, guard, idle, computing = false
+let engine, whisper, ears, sound, talk, people, meter, guard, idle, computing = false, step = false
 
 /** Führt eine Aufgabe aus und zeigt einen Fehler verständlich an, mit einem Knopf, der weiterhilft. */
 const act = action => () => Promise.resolve(action()).catch(fail)
@@ -84,7 +84,7 @@ async function load(first) {
 
 /** Nur das Gehör. Mehr braucht es zum Einrichten nicht, das spart viel Speicher. */
 async function prepareEars() {
-  ears = new Worker('ears.js?26&mb=256', { type: 'module' })
+  ears = new Worker('ears.js?27&mb=256', { type: 'module' })
   await new Promise((done, fail) => {
     ears.onmessage = ({ data }) => data.event === 'bereit' ? done() : fail(new Error(data.text))
     ears.onerror = event => fail(new Error(event.message || 'Gehör gestoppt'))
@@ -318,6 +318,7 @@ const home = () => show({
 })
 
 async function start(alone = false) {
+  step = false
   show({ title: 'Einen Moment', detail: 'Mikrofon und AirPods werden verbunden.' })
   const { silent } = await open()
   if (silent) return microphoneDead()
@@ -333,7 +334,24 @@ async function start(alone = false) {
     if (!Sound.way) show({ title: 'Einen Moment', detail: 'Das iPhone prüft einmal den Ton. Lass die AirPods im Ohr, du hörst gleich kurze Töne.' })
     await sound.settle()
     stay()
+    // Safari lässt das iPhone-Mikrofon nicht von selbst neben den AirPods laufen. Im Kontrollzentrum lässt es sich wählen.
+    if (Sound.way === 'wechsel' && !localStorage.getItem('eingang-20')) return step = true, show({
+      title: 'Ein Handgriff am iPhone', orb: 'warnung',
+      detail: 'Wisch oben rechts nach unten, tippe oben auf „Safari-Steuerungen“ und wähle neben „Audioeingang“ das iPhone-Mikrofon. Komm danach hierher zurück.',
+      main: ['Erledigt, prüfen', act(async () => {
+        step = false
+        show({ title: 'Einen Moment', detail: 'Lass die AirPods im Ohr, du hörst gleich kurze Töne.' })
+        await sound.settle(true); stay()
+        localStorage.setItem('eingang-20', Sound.way)
+        await engage()
+      })],
+      more: ['Ohne diesen Schritt weiter', act(async () => { step = false; localStorage.setItem('eingang-20', 'nein'); await engage() })],
+    })
   }
+  await engage()
+}
+
+async function engage() {
   await sound.route(sound.rest)
   if (sound.foreign) log('Gespräch läuft mit dem Mikrofon der AirPods')
   sound.alive = performance.now()
@@ -346,6 +364,7 @@ async function start(alone = false) {
 function leave() {
   if (!sound || sound.closed) return
   const talked = !!talk
+  step = false
   quiet()
   log('Seite verlassen, Mikrofon freigegeben')
   if (talked) show({ title: 'Pausiert', detail: 'Das Mikrofon ist frei für andere Apps.', main: ['Weiter sprechen', act(start)], more: ['Beenden', home] })
@@ -353,7 +372,13 @@ function leave() {
   else if (people) home()
   else askMicrophone()
 }
-document.addEventListener('visibilitychange', () => { if (document.hidden) leave() })
+// Während des Handgriffs im Kontrollzentrum muss das Mikrofon offen bleiben, sonst verschwindet dort die Auswahl.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) return
+  if (!step) return leave()
+  log('Seite verdeckt, Mikrofon bleibt für den Handgriff offen')
+  setTimeout(() => { if (document.hidden) leave() }, 60000)
+})
 addEventListener('pagehide', leave)
 addEventListener('unhandledrejection', event => { if (!event.reason?.left) log(`Fehler: ${event.reason?.message ?? event.reason}`) })
 $('copy').onclick = copyLog
